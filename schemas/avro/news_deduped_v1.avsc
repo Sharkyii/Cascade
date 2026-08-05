@@ -1,0 +1,18 @@
+{
+  "type": "record",
+  "name": "NewsDeduped",
+  "namespace": "com.cascade.events",
+  "doc": "One cluster of near-duplicate documents, deduplicated by SimHash LSH. Key: cluster_id. Topic: news.deduped.v1.",
+  "fields": [
+    { "name": "cluster_id", "type": "string" },
+    { "name": "content_hash", "type": "string", "doc": "content_hash of the representative document chosen for the cluster." },
+    { "name": "member_content_hashes", "type": { "type": "array", "items": "string" }, "doc": "content_hash of every document folded into this cluster, including the representative." },
+    { "name": "source_urls", "type": { "type": "array", "items": "string" } },
+    { "name": "simhash", "type": "long", "doc": "64-bit SimHash of the representative document." },
+    { "name": "title", "type": "string" },
+    { "name": "body", "type": "string" },
+    { "name": "published_ts", "type": { "type": "long", "logicalType": "timestamp-millis" }, "doc": "Earliest published_ts among cluster members." },
+    { "name": "ingested_ts", "type": { "type": "long", "logicalType": "timestamp-millis" } },
+    { "name": "event_ts", "type": ["null", { "type": "long", "logicalType": "timestamp-millis" }], "default": null }
+  ]
+}

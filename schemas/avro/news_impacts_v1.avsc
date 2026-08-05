@@ -1,0 +1,19 @@
+{
+  "type": "record",
+  "name": "NewsImpact",
+  "namespace": "com.cascade.events",
+  "doc": "A second-order impact of an event, propagated through the graph to a company that was not directly mentioned. Key: affected_isin. Topic: news.impacts.v1.",
+  "fields": [
+    { "name": "impact_id", "type": "string" },
+    { "name": "event_id", "type": "string", "doc": "The originating event in news.events.v1." },
+    { "name": "source_isin", "type": "string", "doc": "The company the original event was about." },
+    { "name": "affected_isin", "type": "string" },
+    { "name": "hops", "type": "int", "doc": "Path length from source_isin to affected_isin. Capped at 3; see docs/GRAPH_MODEL.md." },
+    { "name": "path_relationship_types", "type": { "type": "array", "items": "string" } },
+    { "name": "propagated_confidence", "type": "double", "doc": "event.confidence decayed by hop count." },
+    { "name": "auto_published", "type": "boolean", "doc": "True if propagated_confidence met the auto-publish gate; false means this went to the review queue." },
+    { "name": "published_ts", "type": { "type": "long", "logicalType": "timestamp-millis" } },
+    { "name": "ingested_ts", "type": { "type": "long", "logicalType": "timestamp-millis" } },
+    { "name": "event_ts", "type": ["null", { "type": "long", "logicalType": "timestamp-millis" }], "default": null }
+  ]
+}

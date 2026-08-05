@@ -1,0 +1,19 @@
+{
+  "type": "record",
+  "name": "NewsResolved",
+  "namespace": "com.cascade.events",
+  "doc": "A deduped document with entities resolved to ISINs. Key: primary_isin. Topic: news.resolved.v1. Partitioning by primary_isin gives per-entity ordering; see docs/ARCHITECTURE.md section 4.3 for the hot-partition trade-off this creates.",
+  "fields": [
+    { "name": "primary_isin", "type": "string", "doc": "The main company this document is about. Also the partition key." },
+    { "name": "cluster_id", "type": "string" },
+    { "name": "content_hash", "type": "string" },
+    { "name": "mentioned_isins", "type": { "type": "array", "items": "string" }, "doc": "All companies mentioned, including primary_isin." },
+    { "name": "entity_confidence", "type": "double", "doc": "Confidence in the primary_isin resolution, separate from event confidence. Unresolved entities never auto-publish; see docs/ARCHITECTURE.md section 8.2." },
+    { "name": "resolution_method", "type": "string", "doc": "One of: cache, graph_fulltext, fuzzy_match, unresolved." },
+    { "name": "title", "type": "string" },
+    { "name": "body", "type": "string" },
+    { "name": "published_ts", "type": { "type": "long", "logicalType": "timestamp-millis" } },
+    { "name": "ingested_ts", "type": { "type": "long", "logicalType": "timestamp-millis" } },
+    { "name": "event_ts", "type": ["null", { "type": "long", "logicalType": "timestamp-millis" }], "default": null }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "type": "record",
+  "name": "SecurityMasterRecord",
+  "namespace": "com.cascade.events",
+  "doc": "Compacted changelog of the entity universe. Key: isin. Topic: security.master.v1. Consumers materialize this into local state (changelog-as-table); see docs/ARCHITECTURE.md section 4.1.",
+  "fields": [
+    { "name": "isin", "type": "string" },
+    { "name": "symbol", "type": "string" },
+    { "name": "name", "type": "string" },
+    { "name": "aliases", "type": { "type": "array", "items": "string" }, "doc": "Known alternate names used to populate ent:alias:* in Redis." },
+    { "name": "sector", "type": ["null", "string"], "default": null },
+    { "name": "industry", "type": ["null", "string"], "default": null },
+    { "name": "mcap_band", "type": ["null", "string"], "default": null },
+    { "name": "active", "type": "boolean", "default": true, "doc": "False marks a delisted or merged entity. A null-value tombstone on this topic means remove entirely." },
+    { "name": "updated_ts", "type": { "type": "long", "logicalType": "timestamp-millis" } }
+  ]
+}
