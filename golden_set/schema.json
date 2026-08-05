@@ -1,0 +1,67 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GoldenSetItem",
+  "type": "object",
+  "required": [
+    "item_id",
+    "source_url",
+    "title",
+    "body",
+    "is_locked_test_split",
+    "labeler",
+    "labeled_ts"
+  ],
+  "properties": {
+    "item_id": { "type": "string", "minLength": 1 },
+    "source_url": { "type": "string", "format": "uri" },
+    "title": { "type": "string", "minLength": 1 },
+    "body": { "type": "string", "minLength": 1 },
+    "expected_sentiment": {
+      "type": ["string", "null"],
+      "enum": ["positive", "negative", "neutral", null]
+    },
+    "expected_isin": {
+      "type": ["string", "null"],
+      "pattern": "^[A-Z]{2}[A-Z0-9]{9}[0-9]$"
+    },
+    "expected_event_type": {
+      "type": ["string", "null"],
+      "enum": [
+        "earnings_result",
+        "order_win",
+        "regulatory_action",
+        "management_change",
+        "pledge_update",
+        "merger_acquisition",
+        "capacity_expansion",
+        "other",
+        null
+      ]
+    },
+    "expected_amounts": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["description", "value", "unit"],
+        "properties": {
+          "description": { "type": "string" },
+          "value": { "type": "number" },
+          "unit": { "type": "string" }
+        }
+      }
+    },
+    "materiality_flag": { "type": ["boolean", "null"] },
+    "expected_propagation_targets": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z]{2}[A-Z0-9]{9}[0-9]$"
+      }
+    },
+    "is_locked_test_split": { "type": "boolean" },
+    "labeler": { "type": "string", "minLength": 1 },
+    "labeled_ts": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false
+}

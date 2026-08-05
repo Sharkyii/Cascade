@@ -1,0 +1,11 @@
+isin,symbol,name,aliases,sector,industry,mcap_band
+INE002A01018,RELIANCE,Reliance Industries Limited,Reliance|RIL|Reliance Industries,Energy,Refineries,large
+INE467B01029,TCS,Tata Consultancy Services Limited,TCS|Tata Consultancy,Information Technology,IT Services,large
+INE009A01021,INFY,Infosys Limited,Infosys,Information Technology,IT Services,large
+INE040A01034,HDFCBANK,HDFC Bank Limited,HDFC Bank,Financial Services,Private Sector Bank,large
+INE090A01021,ICICIBANK,ICICI Bank Limited,ICICI Bank|ICICI,Financial Services,Private Sector Bank,large
+INE062A01020,SBIN,State Bank of India,SBI|State Bank,Financial Services,Public Sector Bank,large
+INE154A01025,ITC,ITC Limited,ITC,Fast Moving Consumer Goods,Diversified FMCG,large
+INE030A01027,HINDUNILVR,Hindustan Unilever Limited,HUL|Hindustan Unilever,Fast Moving Consumer Goods,Personal Care,large
+INE018A01030,LT,Larsen & Toubro Limited,L&T|Larsen and Toubro|Larsen & Toubro,Construction,Civil Construction,large
+INE296A01024,BAJFINANCE,Bajaj Finance Limited,Bajaj Finance,Financial Services,NBFC,large
