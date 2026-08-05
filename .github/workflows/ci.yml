@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install service dependencies
+        run: pip install -r services/requirements.txt
+
+      - name: Run unit tests
+        run: cd services && pytest -v
+
+  validate-compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate docker-compose.yml
+        run: docker compose config -q
+
+  validate-avro-schemas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install fastavro
+        run: pip install fastavro
+      - name: Parse every schema
+        run: |
+          python - <<'PY'
+          import glob
+          import json
+          from fastavro.schema import parse_schema
+
+          for path in glob.glob("schemas/avro/*.avsc"):
+              with open(path) as f:
+                  schema = json.load(f)
+              parse_schema(schema)
+              print(f"ok: {path}")
+          PY
+
+  validate-golden-set-schema:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install jsonschema
+        run: pip install jsonschema
+      - name: Validate schema.json is well-formed and validate any items present
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from jsonschema import Draft7Validator
+
+          with open("golden_set/schema.json") as f:
+              schema = json.load(f)
+          Draft7Validator.check_schema(schema)
+          validator = Draft7Validator(schema)
+
+          items_path = "golden_set/items.jsonl"
+          if os.path.exists(items_path):
+              with open(items_path) as f:
+                  for i, line in enumerate(f, 1):
+                      line = line.strip()
+                      if not line:
+                          continue
+                      item = json.loads(line)
+                      errors = list(validator.iter_errors(item))
+                      if errors:
+                          raise SystemExit(f"line {i} failed validation: {errors}")
+              print("all golden set items valid")
+          else:
+              print("golden_set/items.jsonl does not exist yet; schema itself is valid")
+          PY
