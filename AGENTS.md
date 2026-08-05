@@ -1,0 +1,105 @@
+# Agent instructions for Cascade
+
+This file is for any AI coding agent working in this repository, regardless of which
+tool is driving it. If you are Claude Code specifically, also read [CLAUDE.md](CLAUDE.md)
+for tool-specific notes; the two are meant to be read together, not as duplicates.
+
+Read the full project spec before writing code if you have not already. If you were
+handed this repo without the spec, ask for it rather than guessing at requirements from
+the code alone. Several decisions in here (why Neo4j exists, why the graph and Postgres
+sinks are both "derived" rather than authoritative, why Redis is split into five
+prefixes) will look arbitrary without it.
+
+## What this project is
+
+A streaming platform that ingests Indian financial news and filings, runs them through
+a small cascade of pretrained models, resolves the entities mentioned against a
+corporate knowledge graph, and propagates the impact of an event to other companies in
+the graph. It is not a model training project and it does not produce trading
+recommendations.
+
+## Ground rules that apply to every change
+
+- Do not train a model from scratch. Every model in the cascade is pretrained and
+  open source. If a task seems to require training, stop and flag it rather than
+  quietly writing training code.
+- Do not phrase any output as investment advice. The system emits facts and a
+  confidence score. Wording that reads as a recommendation is a bug.
+- Only ingest from the sources listed in `docs/DATA_SOURCES.md`. If a new source
+  looks useful but its terms of service are ambiguous, do not scrape it. Log the
+  decision to skip it in that file and move on.
+- `news.events.v1` is the source of truth. Neo4j and Postgres are derived views and
+  must stay rebuildable by replaying that topic. If you write code that makes either
+  store hold information that cannot be reconstructed from the event log, stop and
+  raise it before merging.
+- Every write to Neo4j, Postgres, or Redis in the hot path must be idempotent on
+  `content_hash`. Neo4j uses `MERGE` on the unique key, never `MERGE` on a full
+  property map (that creates duplicate nodes the moment any property differs).
+  Postgres uses `ON CONFLICT (content_hash) DO NOTHING`. Redis uses `SETNX`.
+- Every record and every Kafka message carries three timestamps: `event_ts`,
+  `published_ts`, and `ingested_ts`. Aggregation and graph validity filtering always
+  use `published_ts`. Using `ingested_ts` for either is the most common way this
+  system leaks future information into a backtest; treat it as a real bug, not a
+  style nit.
+- A component that skips schema validation, or emits JSON on a topic that should be
+  Avro, is not done. Schema Registry compatibility checks are part of the definition
+  of done for anything touching Kafka.
+
+## Working style
+
+- Prefer small, verifiable changes over large speculative ones. The build order in
+  the spec (`docs/ARCHITECTURE.md` has a summary, the original spec has the full
+  version) exists because each phase should be checkable before the next one starts.
+  Don't jump ahead to KServe deployment while the dedup processor is still unproven.
+- When you hit a design decision the spec leaves open (partition key strategy, cache
+  TTLs, cap depth on graph traversal), make a choice, document why in the relevant
+  doc under `docs/`, and move on. Don't leave a `TODO: decide this later` in code
+  that a later engineer has to chase down.
+- If a measurement is required (dedup ratio, cache hit rate, partition skew,
+  latency), report the actual number once you have one. "It works" is not a
+  deliverable in this project; a number is.
+- If something in the spec turns out to be wrong once you have real numbers (FinBERT
+  underperforming on Indian financial text, the graph queries in section 6.3 not
+  actually justifying Neo4j), say so plainly instead of quietly working around it.
+  Recommending we drop a component is a valid outcome here.
+- Never inline a prompt string in application code. Prompts live in `prompts/` as
+  versioned files with an ID and a semver, referenced by version from serving config.
+
+## Code layout conventions
+
+- `services/<name>/` holds one processing stage as close to a pure function as
+  possible, with its I/O (Kafka, Redis, Neo4j, Postgres clients) kept at the edges
+  and unit tested separately from the core logic. Dedup and entity resolution in
+  particular should be testable without any of the infrastructure running.
+- `schemas/avro/<topic>.avsc` is the schema for a topic. A schema change is
+  backward compatible by default (new fields optional with a default) or it is a
+  new topic version (`.v2`) with a documented migration, never an in-place break.
+- `neo4j/init/` and `postgres/init/` hold DDL that runs before any data loads.
+  Constraints and indexes go in before the first write, not after.
+- `docs/` is not optional scaffolding. `docs/ARCHITECTURE.md` should always explain
+  why each store was chosen, in terms of what it does that the others can't, not
+  just what data it holds.
+
+## Testing expectations
+
+- Dedup and entity resolution ship with unit tests that do not require Docker
+  Compose to be running.
+- Any consumer that maintains state (graph writer, Postgres sink, aggregation) needs
+  a test that replays the same message twice and asserts no duplicate write and no
+  changed state on the second pass.
+- Before claiming a phase from the build order is complete, the corresponding
+  verification step for that phase should actually have been run, not assumed.
+
+## What not to do
+
+- Don't stand up Training Operator or Notebooks in the Kubeflow deployment. They are
+  explicitly out of scope.
+- Don't implement live, per-message inference as a Kubeflow Pipeline. KFP is for
+  scheduled and triggered batch work (backfills, evaluation, graph maintenance).
+  Live inference goes through the streaming plane and KServe.
+- Don't buffer backpressure in application memory. Consumer lag is the queue. If a
+  worker is falling behind the GPU, let lag grow and be visible; don't paper over it
+  with an in-process buffer.
+- Don't add a fallback, a retry, or a cache for a failure mode the spec doesn't call
+  for. The failure modes that matter are listed in `docs/FAILURE_MODES.md`; build for
+  those, not for hypothetical ones.
