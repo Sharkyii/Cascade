@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+
+# Environment / secrets
+.env
+.env.*
+*.local.yaml
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+
+# Docker Compose local state
+docker-compose.override.yml
+
+# Golden set labeling working files (labeled items themselves are tracked;
+# scratch exports are not)
+golden_set/*.tmp.jsonl
+
+# Kubeflow / Katib local run artifacts, once those phases exist
+pipelines/**/*.tar.gz
+katib-runs/
