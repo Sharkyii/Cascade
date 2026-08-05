@@ -20,6 +20,92 @@ graph problem wearing a text-processing costume. Most systems either skip the gr
 part entirely (treat every story as isolated) or skip the confidence part (treat every
 extraction as fact). Cascade tries to do both properly.
 
+## Architecture
+
+```mermaid
+flowchart TD
+    classDef source fill:#eef2ff,stroke:#6366f1,color:#1e1b4b,stroke-width:1px
+    classDef topic fill:#fff7ed,stroke:#f97316,color:#7c2d12,stroke-width:1px
+    classDef worker fill:#ecfdf5,stroke:#10b981,color:#064e3b,stroke-width:1px
+    classDef model fill:#f5f3ff,stroke:#8b5cf6,color:#4c1d95,stroke-width:1px
+    classDef store fill:#fef2f2,stroke:#ef4444,color:#7f1d1d,stroke-width:1px
+    classDef gate fill:#f0fdf4,stroke:#22c55e,color:#14532d,stroke-width:1px
+
+    subgraph SRC["Sources"]
+        direction LR
+        BSE[BSE]:::source
+        NSE[NSE]:::source
+        SEBI[SEBI]:::source
+        IR["Company IR RSS"]:::source
+    end
+
+    Connectors["Connector Pods"]:::worker
+    T1[["news.raw.v1"]]:::topic
+
+    Dedup["Dedup Processor<br/>SimHash LSH"]:::worker
+    T2[["news.deduped.v1"]]:::topic
+
+    Resolver["Entity Resolver<br/>cache to graph to fuzzy"]:::worker
+    T3[["news.resolved.v1"]]:::topic
+
+    InfWorker["Inference Worker"]:::worker
+
+    subgraph KG["KServe InferenceGraph"]
+        direction LR
+        S1["S1 FinBERT<br/>CPU"]:::model
+        S2["S2 LLM Verifier<br/>GPU"]:::model
+        S3["S3 LLM Extraction<br/>GPU, shared endpoint"]:::model
+        S1 -->|low confidence| S2 --> S3
+        S1 -.->|high confidence, skip S2| S3
+    end
+
+    T4[["news.events.v1<br/>compacted, source of truth"]]:::topic
+
+    Neo4jWriter["Neo4j Writer"]:::worker
+    PGSink["Postgres Sink"]:::worker
+    Alerts["Alert Fanout"]:::worker
+
+    Neo4jDB[("Neo4j<br/>entity graph")]:::store
+    PG[("Postgres<br/>audit + golden set")]:::store
+    Redis[("Redis<br/>cache / dedup / queues")]:::store
+
+    ImpactProp["Impact Propagation<br/>graph traversal"]:::worker
+    T5[["news.impacts.v1"]]:::topic
+
+    AutoPublish["Auto-Publish"]:::gate
+    ReviewQ["Review Queue<br/>Redis Streams"]:::gate
+
+    SRC --> Connectors --> T1
+    T1 --> Dedup --> T2
+    T2 --> Resolver --> T3
+    T3 --> InfWorker --> KG
+    KG --> T4
+
+    T4 --> Neo4jWriter --> Neo4jDB
+    T4 --> PGSink --> PG
+    T4 --> Alerts
+
+    Neo4jDB --> ImpactProp --> T5
+    T5 -->|confidence above gate| AutoPublish
+    T5 -->|confidence below gate| ReviewQ
+    ReviewQ --> PG
+
+    Connectors -.-> Redis
+    Dedup -.-> Redis
+    Resolver -.-> Redis
+    InfWorker -.-> Redis
+    ReviewQ -.-> Redis
+```
+
+Orange boxes are Kafka topics, green boxes are the workers that consume and produce
+them, red cylinders are the derived stores, purple is the model cascade behind
+KServe, and the dotted lines into Redis are the cache and queue touchpoints each
+stage relies on. `news.events.v1` is the one topic in the middle that everything
+downstream is rebuildable from; nothing after it holds information the log doesn't.
+
+Full reasoning for each storage choice, the partitioning trade-offs, and what's
+built versus still ahead lives in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Stack
 
 - **Kafka** for the event backbone. `news.events.v1` is the source of truth; every
