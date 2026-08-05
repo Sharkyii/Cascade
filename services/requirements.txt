@@ -1,0 +1,5 @@
+pytest==8.3.3
+neo4j==5.24.0
+redis==5.0.8
+psycopg[binary]==3.2.1
+confluent-kafka==2.5.0
