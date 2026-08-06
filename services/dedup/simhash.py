@@ -84,6 +84,24 @@ def band_values(
     return [(fingerprint >> (band_bits * i)) & mask for i in range(num_bands)]
 
 
+def to_signed_64(fingerprint: int) -> int:
+    """SimHash fingerprints are unsigned 64-bit values, but Avro's `long`
+    (used for the `simhash` field in schemas/avro/news_deduped_v1.avsc) is
+    signed 64-bit two's complement. Reinterpret the top-bit-set half of
+    the unsigned range as negative, same convention Java's `long` and most
+    other 64-bit-hash-as-long serializations use. Found the hard way: an
+    unconverted fingerprint with the top bit set overflows fastavro's
+    schemaless_writer with "Python int too large to convert to C long."
+    """
+    return fingerprint if fingerprint < (1 << 63) else fingerprint - (1 << 64)
+
+
+def from_signed_64(signed: int) -> int:
+    """Inverse of to_signed_64: recovers the original unsigned 64-bit
+    fingerprint from the signed value Avro deserializes."""
+    return signed if signed >= 0 else signed + (1 << 64)
+
+
 def is_duplicate(a: int, b: int, threshold: int = 3) -> bool:
     """Two fingerprints are duplicates if their Hamming distance is at or
     below `threshold` bits out of 64.

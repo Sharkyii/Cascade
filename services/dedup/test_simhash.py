@@ -1,8 +1,10 @@
 from simhash import (
     band_values,
+    from_signed_64,
     hamming_distance,
     is_duplicate,
     simhash,
+    to_signed_64,
     tokenize,
 )
 
@@ -87,3 +89,30 @@ def test_band_values_rejects_uneven_split():
 
     with pytest.raises(ValueError):
         band_values(simhash("x"), num_bands=5, hashbits=64)
+
+
+def test_to_signed_64_round_trips_low_half():
+    fp = 12345
+    assert from_signed_64(to_signed_64(fp)) == fp
+
+
+def test_to_signed_64_round_trips_top_bit_set():
+    # The exact case that overflowed Avro's signed long before this fix:
+    # a fingerprint at or above 2**63 is unsigned-only and needs the
+    # two's-complement reinterpretation to serialize.
+    fp = (1 << 63) + 42
+    signed = to_signed_64(fp)
+    assert signed < 0
+    assert from_signed_64(signed) == fp
+
+
+def test_to_signed_64_max_unsigned_value():
+    fp = (1 << 64) - 1
+    assert from_signed_64(to_signed_64(fp)) == fp
+
+
+def test_to_signed_64_matches_real_simhash_output():
+    # simhash() output is used as-is in production; round-trip it for
+    # real, not just synthetic edge-case integers.
+    fp = simhash(RELIANCE_ORIGINAL)
+    assert from_signed_64(to_signed_64(fp)) == fp

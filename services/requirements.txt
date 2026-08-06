@@ -2,4 +2,6 @@ pytest==8.3.3
 neo4j==5.24.0
 redis==5.0.8
 psycopg[binary]==3.2.1
-confluent-kafka==2.5.0
+confluent-kafka[avro]==2.5.0
+praw==7.7.1
+requests==2.32.3
