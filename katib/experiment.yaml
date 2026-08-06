@@ -1,0 +1,84 @@
+# Katib Experiment CRD for the prompt/config search described in spec
+# section 9. This is a real, valid manifest -- but unlike pipelines/,
+# there's no local-execution equivalent to kfp.local for Katib: it's a
+# Kubernetes controller, full stop. Applying this requires an actual
+# cluster with the Katib operator installed. See README.md for what's
+# genuinely testable today without one (objective.py) versus what isn't
+# (this file, actually running a search).
+apiVersion: kubeflow.org/v1beta1
+kind: Experiment
+metadata:
+  name: cascade-prompt-search
+  namespace: kubeflow
+spec:
+  objective:
+    type: maximize
+    # end_to_end_F1 - lambda * normalized_cost, per spec section 9.
+    # objective.py prints this as "composite_score=<value>".
+    objectiveMetricName: composite_score
+    goal: 0.9
+  algorithm:
+    algorithmName: bayesianoptimization
+  parallelTrialCount: 3
+  maxTrialCount: 20
+  maxFailedTrialCount: 3
+  parameters:
+    - name: prompt_template_variant
+      parameterType: categorical
+      feasibleSpace:
+        list:
+          - "s2_verifier/v0.1.0"
+          - "s3_extraction/v0.1.0"
+    - name: temperature
+      parameterType: double
+      feasibleSpace:
+        min: "0.0"
+        max: "1.0"
+    - name: few_shot_count
+      parameterType: int
+      feasibleSpace:
+        min: "0"
+        max: "8"
+    - name: tau
+      parameterType: double
+      feasibleSpace:
+        min: "0.5"
+        max: "0.99"
+  metricsCollectorSpec:
+    collector:
+      kind: StdOut
+  trialTemplate:
+    primaryContainerName: objective
+    trialParameters:
+      - name: promptTemplateVariant
+        description: Which prompts/ file to evaluate
+        reference: prompt_template_variant
+      - name: temperature
+        description: Sampling temperature
+        reference: temperature
+      - name: fewShotCount
+        description: Number of few-shot examples
+        reference: few_shot_count
+      - name: tau
+        description: S1-to-S2 skip confidence threshold
+        reference: tau
+    trialSpec:
+      apiVersion: batch/v1
+      kind: Job
+      spec:
+        template:
+          spec:
+            containers:
+              - name: objective
+                # Built from pipelines/requirements.txt + katib/objective.py;
+                # no image has actually been built and pushed yet, since
+                # there's nowhere to run this Job without a cluster.
+                image: cascade/katib-objective:latest
+                command:
+                  - python3
+                  - /app/objective.py
+                  - --prompt-template-variant=${trialParameters.promptTemplateVariant}
+                  - --temperature=${trialParameters.temperature}
+                  - --few-shot-count=${trialParameters.fewShotCount}
+                  - --tau=${trialParameters.tau}
+            restartPolicy: Never
