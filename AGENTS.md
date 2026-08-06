@@ -90,6 +90,29 @@ recommendations.
 - Before claiming a phase from the build order is complete, the corresponding
   verification step for that phase should actually have been run, not assumed.
 
+## Kubeflow Pipelines (`pipelines/`) and Katib (`katib/`)
+
+These target `kfp.local` (`local.init(runner=local.SubprocessRunner())`),
+which runs real `@dsl.component`/`@dsl.pipeline` code with no Kubernetes
+cluster. Read `pipelines/README.md` before changing anything here --
+it lists exactly what's verified against the live Docker Compose stack
+versus what's an honestly-labeled placeholder (P2/P3's prediction step,
+pending the model cascade that doesn't exist yet).
+
+One real gotcha: **do not add `from __future__ import annotations` to any
+file that defines a `@dsl.component`**. It breaks kfp's type introspection
+in this SDK version (stringified annotations get misread as artifact
+types) -- confirmed the hard way while building these; see the commit
+history if you need the exact traceback. `pipelines/common/*.py` (no KFP
+decorators) is fine either way.
+
+Katib is different from KFP: it's a Kubernetes CRD-based operator with no
+local-execution equivalent. `katib/experiment.yaml` is a real, valid
+manifest but needs an actual cluster to do anything; `katib/objective.py`
+is real and independently testable without one. Don't present the
+Experiment as something you can "run" locally -- it can't be, and saying
+otherwise is exactly the kind of overclaim this file tells you not to make.
+
 ## The Cloudflare deployment (`cloudflare/`)
 
 This repo has a second, real implementation alongside the Docker Compose

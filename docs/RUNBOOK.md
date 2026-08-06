@@ -61,11 +61,32 @@ docker compose down       # keep volumes
 docker compose down -v    # also drop volumes: full reset
 ```
 
+## Kubeflow Pipelines
+
+All five pipelines from spec section 9 are implemented and run locally via
+`kfp.local` -- no Kubernetes cluster needed. Full detail on what's real
+versus a documented placeholder in each is in `pipelines/README.md`.
+
+```bash
+pip install -r pipelines/requirements.txt
+python pipelines/run_local.py p1_backfill             # manual: sample records into news.raw.v1
+python pipelines/run_local.py p4_graph_maintenance    # weekly: security master refresh, integrity checks
+python pipelines/run_local.py p5_graph_rebuild         # manual/DR: see "Graph rebuild (P5)" below
+python pipelines/run_local.py p2_evaluation             # nightly/config-change: golden set -> metrics
+python pipelines/run_local.py p3_feedback                # daily: review decisions -> golden set -> triggers P2
+```
+
+Add `--compile-only` to just produce `pipelines/compiled/<name>.yaml`
+without running anything.
+
 ## Deploy
 
-Not yet defined beyond local Docker Compose. KServe and Kubeflow enter the
-picture starting in Phase 6; this section gets a real deployment procedure
-once that phase exists.
+Not yet defined beyond local Docker Compose. KServe enters the picture
+starting in Phase 6; this section gets a real deployment procedure once
+that phase exists. Kubeflow Pipelines itself doesn't need a cluster for
+local dev -- see "Kubeflow Pipelines" above -- but actually submitting
+these to a real Kubeflow installation (rather than running them via
+`kfp.local`) is also undefined here yet.
 
 ## Rollback
 
@@ -84,11 +105,29 @@ fixed. This section gets the actual command once that tool exists
 
 ## Graph rebuild (P5)
 
-Not yet built. The full procedure: wipe Neo4j, replay `news.events.v1`
-from offset zero, and confirm the resulting graph matches the pre-wipe
-state (or, for a genuine disaster-recovery run, is simply correct).
-Documented here once Phase 5 delivers it, since this is also the
-mechanism the spec requires as proof that Neo4j is truly derived state.
+Built and verified -- see `pipelines/README.md`. In the local reference
+design, `cascade.event_audit_log` in Postgres plays `news.events.v1`'s
+role as the replayable source of truth (see `docs/DEPLOYMENT.md` for why,
+in the Cloudflare deployment, that's literal rather than just an analogy).
+
+```bash
+docker compose up -d
+pip install -r pipelines/requirements.txt
+python pipelines/run_local.py p5_graph_rebuild
+```
+
+This wipes `:Event` and `:Article` nodes (never `:Company`/`:Person`/`:Sector`
+-- those are security-master reference data, not derived from the event
+log) and replays every row currently in `cascade.event_audit_log`. Confirm
+it worked:
+
+```cypher
+MATCH (e:Event)-[:ABOUT]->(c:Company) RETURN e.event_id, e.type, c.symbol;
+```
+
+For a genuine disaster-recovery drill rather than a routine check, compare
+the resulting graph against a known-good snapshot taken before the wipe,
+not just "did it run without erroring."
 
 ## When the promotion gate fires
 

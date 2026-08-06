@@ -156,6 +156,11 @@ services/                   Pure-function building blocks: dedup (SimHash LSH),
 prompts/                     Versioned prompt files for S2/S3. Never inline a prompt
                           string in application code; see prompts/README.md.
 golden_set/                  Labeled evaluation data and its schema.
+pipelines/                    Kubeflow Pipelines (P1-P5), real KFP v2 code run
+                          locally via kfp.local, no Kubernetes cluster needed.
+katib/                        Katib search manifest + a real, standalone-testable
+                          objective function. See katib/README.md for what
+                          needs an actual cluster versus what doesn't.
 docs/                        Architecture, data sources, graph model, evaluation,
                           cost, runbook, deployment, and failure mode documentation.
 cloudflare/                  Live deployment: Cloudflare Workers + Neon + Upstash +

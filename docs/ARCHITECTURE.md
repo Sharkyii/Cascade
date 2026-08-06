@@ -206,12 +206,34 @@ information into what should be a historical view; every schema in
 `schemas/avro/` carries all three fields for this reason, even on topics
 where `event_ts` is usually null until extraction happens.
 
+## Orchestration plane: what's actually built
+
+Unlike the rest of Phase 1, the orchestration plane's five Kubeflow
+Pipelines are further along than the build order's ordering would suggest,
+because they don't depend on the streaming spine to exist first. P1
+(backfill), P4 (graph maintenance), and P5 (graph rebuild) are fully real:
+they run against the live Docker Compose Kafka, Neo4j, and Postgres, not
+mocked. P2 (evaluation) and P3 (feedback) have real plumbing but an
+honestly-labeled placeholder standing in for the model cascade, which
+doesn't exist yet -- see `pipelines/README.md` for exactly what's verified
+and what's a documented gap.
+
+They're implemented with the KFP v2 SDK and run via `kfp.local`
+(`local.init(runner=local.SubprocessRunner())`), which executes real
+`@dsl.component`/`@dsl.pipeline` code with no Kubernetes cluster --
+satisfying this project's own constraint that everything be testable
+locally. Katib didn't get the same treatment: it's a Kubernetes CRD-based
+operator with no local-execution equivalent, so `katib/experiment.yaml` is
+a real, valid manifest but genuinely needs a cluster to run; `katib/objective.py`,
+the trial objective function itself, is real and independently testable
+without one. See `katib/README.md`.
+
 ## What's not built yet
 
 Connectors, the dedup and entity resolution Kafka consumers (the pure
 logic exists in `services/` and is unit tested; the Redis- and
 Kafka-facing wrapper around it is Phase 4), the model cascade and KServe
-deployment, the Neo4j and Postgres sinks, impact propagation, the
-promotion gate, the review UI, and Katib-driven prompt search. Each has
-its own phase in the build order and its own verification step before the
-next phase starts.
+deployment, impact propagation, the promotion gate, the review UI, and a
+running Katib search (the objective function is real; the search itself
+needs a cluster). Each has its own phase in the build order and its own
+verification step before the next phase starts.
