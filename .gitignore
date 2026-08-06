@@ -31,3 +31,9 @@ golden_set/*.tmp.jsonl
 # Kubeflow / Katib local run artifacts, once those phases exist
 pipelines/**/*.tar.gz
 katib-runs/
+
+# Cloudflare Workers project (cloudflare/)
+cloudflare/node_modules/
+cloudflare/.wrangler/
+cloudflare/.dev.vars
+cloudflare/dist/

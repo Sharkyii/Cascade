@@ -1,0 +1,9 @@
+# Copy to .dev.vars (gitignored) for local `wrangler dev`. In production
+# these are set with `wrangler secret put <NAME>`, never committed.
+
+UPSTASH_REDIS_REST_URL=https://your-instance.upstash.io
+UPSTASH_REDIS_REST_TOKEN=your-upstash-token
+
+NEO4J_AURA_QUERY_API_URL=https://your-instance-id.databases.neo4j.io/db/neo4j/query/v2
+NEO4J_AURA_USER=neo4j
+NEO4J_AURA_PASSWORD=your-aura-password

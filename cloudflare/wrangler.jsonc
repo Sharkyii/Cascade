@@ -1,0 +1,49 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "cascade-pipeline",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-01",
+  // pg (used for the Hyperdrive/Neon connection) needs Node.js compat.
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // One connector on a 30-minute cron to start. See docs/DEPLOYMENT.md for
+  // why this project exists alongside the docker-compose.yml reference stack.
+  "triggers": {
+    "crons": ["*/30 * * * *"]
+  },
+
+  "ai": {
+    "binding": "AI"
+  },
+
+  // Not secret, just a URL -- replace with a real company IR RSS feed.
+  // See cloudflare/README.md.
+  "vars": {
+    "IR_RSS_FEED_URL": "REPLACE_WITH_A_REAL_IR_RSS_FEED_URL"
+  },
+
+  // Filled in by `wrangler hyperdrive create` once a Neon connection string
+  // exists; see cloudflare/README.md. Left blank until then.
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "REPLACE_WITH_HYPERDRIVE_ID"
+    }
+  ],
+
+  "queues": {
+    "producers": [
+      { "binding": "RAW_INGEST_QUEUE", "queue": "cascade-raw-ingest" }
+    ],
+    "consumers": [
+      {
+        "queue": "cascade-raw-ingest",
+        "max_batch_size": 10,
+        "max_batch_timeout": 30,
+        "max_retries": 3,
+        "dead_letter_queue": "cascade-raw-ingest-dlq"
+      }
+    ]
+  }
+}
