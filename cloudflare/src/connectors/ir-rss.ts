@@ -10,7 +10,7 @@
  * unusual namespaces).
  */
 
-import type { RawIngestMessage } from "../env";
+import type { RawIngestMessage, RawSource } from "../env";
 
 export interface FeedItem {
   title: string;
@@ -52,6 +52,7 @@ export async function contentHash(input: string): Promise<string> {
 
 export interface IrRssEnv {
   IR_RSS_FEED_URL: string;
+  RSS_SOURCE_TAG: RawSource;
   RAW_INGEST_QUEUE: Queue<RawIngestMessage>;
 }
 
@@ -74,7 +75,7 @@ export async function fetchAndEnqueue(env: IrRssEnv): Promise<{ fetched: number;
 
     const message: RawIngestMessage = {
       contentHash: hash,
-      source: "IR_RSS",
+      source: env.RSS_SOURCE_TAG,
       url: item.link,
       title: item.title,
       body: item.description,

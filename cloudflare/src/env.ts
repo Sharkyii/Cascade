@@ -1,6 +1,8 @@
+export type RawSource = "BSE" | "SEBI" | "IR_RSS";
+
 export interface RawIngestMessage {
   contentHash: string;
-  source: "IR_RSS";
+  source: RawSource;
   url: string;
   title: string;
   body: string;
@@ -19,8 +21,11 @@ export interface Env {
   HYPERDRIVE?: Hyperdrive;
   RAW_INGEST_QUEUE: Queue<RawIngestMessage>;
 
-  /** Set in wrangler.jsonc `vars` -- not sensitive, just a feed URL. */
+  /** Set in wrangler.jsonc `vars` -- not sensitive, just a feed URL. Despite
+   * the binding name, this can point at any permitted RSS source (BSE,
+   * SEBI, or an actual company IR feed); RSS_SOURCE_TAG says which. */
   IR_RSS_FEED_URL: string;
+  RSS_SOURCE_TAG: RawSource;
 
   /** Set via `wrangler secret put` (prod) / `.dev.vars` (local). See
    * cloudflare/README.md. Optional for the same reason as HYPERDRIVE:

@@ -24,7 +24,8 @@
   // a second scheduled connector for one, once you pick a company -- see
   // cloudflare/README.md.
   "vars": {
-    "IR_RSS_FEED_URL": "https://www.bseindia.com/data/xml/notices.xml"
+    "IR_RSS_FEED_URL": "https://www.bseindia.com/data/xml/notices.xml",
+    "RSS_SOURCE_TAG": "BSE"
   },
 
   // Points at the real Neon database, created via:
