@@ -61,6 +61,64 @@ docker compose down       # keep volumes
 docker compose down -v    # also drop volumes: full reset
 ```
 
+## Streaming spine: connectors and consumers
+
+Real, verified against live data. Run from the repo root, with
+`docker compose up -d` already running and `pip install -r
+services/requirements.txt` done.
+
+**Fetch real data in:**
+
+```bash
+python -m connectors.bse     # BSE notices, official RSS
+python -m connectors.sebi    # SEBI disclosures, official RSS
+# python -m connectors.ir_rss --feed-url <real-url> --source-id-prefix <SYMBOL>  # once you have one
+```
+
+**Process it through dedup and entity resolution:**
+
+```bash
+python -m services.streaming.dedup_consumer --max-messages 200
+python -m services.streaming.entity_resolution_consumer --max-messages 200
+```
+
+Drop `--max-messages` to run as a long-lived consumer instead of a bounded
+batch. Both commit offsets manually after their downstream write succeeds
+(spec section 4.4), so re-running is safe -- already-processed messages
+won't be reprocessed.
+
+**Check what happened:**
+
+```bash
+# partition offsets, to confirm messages actually landed
+docker exec cascade-kafka kafka-run-class kafka.tools.GetOffsetShell \
+  --broker-list localhost:9092 --topic news.resolved.v1
+
+# real dd:*/ent:* keys in Redis
+docker exec cascade-redis redis-cli --scan --pattern "dd:*"
+docker exec cascade-redis redis-cli --scan --pattern "ent:*"
+```
+
+Entity resolution against real BSE/SEBI notices will mostly come back
+`unresolved` -- these are administrative/enforcement notices, not
+necessarily about the 10 companies currently in the security master. Not
+a bug; the small fraction that do resolve (confirmed with real Reliance,
+Infosys, and TCS mentions while building this) prove the Redis cache and
+Neo4j fulltext lookup are both genuinely wired up.
+
+**Social lane (Reddit)** is separate and not runnable without your own
+approved Reddit API app (`connectors/social/reddit.py`; see
+`docs/DATA_SOURCES.md`). Once you have `REDDIT_CLIENT_ID`/`REDDIT_CLIENT_SECRET`:
+
+```bash
+export REDDIT_CLIENT_ID=...
+export REDDIT_CLIENT_SECRET=...
+python -m connectors.social.reddit
+```
+
+This produces to `social.raw.v1` only -- nothing here feeds the consumers
+above.
+
 ## Kubeflow Pipelines
 
 All five pipelines from spec section 9 are implemented and run locally via

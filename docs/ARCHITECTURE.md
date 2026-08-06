@@ -71,11 +71,27 @@ BSE / NSE / SEBI / IR RSS
    +--- confidence <  gate --> review queue (Redis Streams) --> golden set
 ```
 
-Phase 1 brings up the infrastructure this diagram depends on (Kafka, Schema
-Registry, Redis, Neo4j, Postgres, MinIO) and the two pieces of logic that
-can be built and tested without any of the streaming wiring: SimHash-based
-dedup and the entity resolution chain. Connectors, the actual Kafka
-consumers, the model cascade, and the graph write path are later phases.
+**Real as of now**, verified against live data, not just written: BSE and
+SEBI connectors (`connectors/bse.py`, `connectors/sebi.py`) fetching their
+official RSS feeds and producing real Avro messages into `news.raw.v1`;
+the dedup consumer (`services/streaming/dedup_consumer.py`) reading it,
+computing SimHash against real Redis `dd:*` state, and producing to
+`news.deduped.v1`; the entity resolution consumer
+(`services/streaming/entity_resolution_consumer.py`) reading that,
+resolving against real Redis `ent:*` cache and Neo4j, and producing to
+`news.resolved.v1`. A full run against live BSE/SEBI data resolved real
+companies (Reliance, Infosys, TCS) via Neo4j fulltext on first sight and
+the Redis cache on repeat sight -- see `docs/RUNBOOK.md`.
+
+**A second, separate lane** exists alongside this one: `social.raw.v1`,
+fed by `connectors/social/reddit.py`, for content whose provenance can't
+be verified the way a regulatory filing can. It never joins the flow
+above -- no dedup, no entity resolution, no path to `news.events.v1`. See
+`docs/DATA_SOURCES.md` for why.
+
+**Still not built**: the model cascade, the graph write path from
+`news.events.v1` onward, and impact propagation. `news.resolved.v1` is as
+far as a real message gets today.
 
 ## Why each store was chosen
 
@@ -230,10 +246,15 @@ without one. See `katib/README.md`.
 
 ## What's not built yet
 
-Connectors, the dedup and entity resolution Kafka consumers (the pure
-logic exists in `services/` and is unit tested; the Redis- and
-Kafka-facing wrapper around it is Phase 4), the model cascade and KServe
-deployment, impact propagation, the promotion gate, the review UI, and a
-running Katib search (the objective function is real; the search itself
-needs a cluster). Each has its own phase in the build order and its own
-verification step before the next phase starts.
+The model cascade and KServe deployment, a real Neo4j writer/Postgres sink
+consuming `news.resolved.v1` into `news.events.v1` (there's nothing to
+write until a model scores something), impact propagation, the promotion
+gate, the review UI, and a running Katib search (the objective function is
+real; the search itself needs a cluster). Each has its own phase in the
+build order and its own verification step before the next phase starts.
+
+Connectors and the dedup/entity resolution Kafka consumers, previously
+listed here as not built, are real now -- see "Real as of now" above and
+`docs/RUNBOOK.md`. NSE stays unbuilt on purpose (no legitimate public API
+exists; see `docs/DATA_SOURCES.md`), and the IR RSS connector is generic
+but idle until a specific company's feed URL is chosen.

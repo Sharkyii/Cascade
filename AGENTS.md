@@ -90,6 +90,34 @@ recommendations.
 - Before claiming a phase from the build order is complete, the corresponding
   verification step for that phase should actually have been run, not assumed.
 
+## The streaming spine (`connectors/`, `services/streaming/`)
+
+Real, not scaffolded: BSE and SEBI connectors, the dedup and entity
+resolution Kafka consumers, and their Redis/Neo4j wiring all run against
+live data -- see `docs/RUNBOOK.md` for exact commands and what a real run
+looks like. The dedup and resolution *decision logic* stays exactly what's
+in `services/dedup/simhash.py` and `services/entity_resolution/resolver.py`
+(pure, unit tested); `services/streaming/*.py` is I/O only. Don't move
+decision logic into the streaming layer or vice versa -- that separation
+is what let the pure functions get unit tested without any infra running
+in the first place.
+
+**The social lane (`connectors/social/`) must never feed the fact
+pipeline.** It produces to `social.raw.v1`, a different topic with a
+different schema (`schemas/avro/social_raw_v1.avsc`, no `primary_isin`, no
+confidence field). Neither `dedup_consumer.py` nor
+`entity_resolution_consumer.py` reads from it, and nothing should ever
+change that without revisiting `docs/DATA_SOURCES.md`'s reasoning first --
+this boundary exists specifically because social content's provenance
+can't be verified the way a filing's can, and merging the lanes would
+quietly turn Reddit chatter into a "confidence-scored fact."
+
+Avro's `long` is signed 64-bit; SimHash fingerprints are unsigned 64-bit.
+Use `to_signed_64`/`from_signed_64` in `services/dedup/simhash.py` at any
+serialization boundary, or you'll hit `OverflowError: Python int too
+large to convert to C long` on roughly half of all real fingerprints (the
+half with the top bit set) -- found this the hard way.
+
 ## Kubeflow Pipelines (`pipelines/`) and Katib (`katib/`)
 
 These target `kfp.local` (`local.init(runner=local.SubprocessRunner())`),

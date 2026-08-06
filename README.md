@@ -152,7 +152,12 @@ neo4j/init/                Constraints and indexes, applied before any data load
 postgres/init/              Audit log, review decision, and golden set tables.
 services/                   Pure-function building blocks: dedup (SimHash LSH),
                           entity resolution (cache -> graph -> fuzzy match), and
-                          the security master loader.
+                          the security master loader. services/streaming/ wires
+                          the pure logic to real Redis, Neo4j, and Kafka.
+connectors/                   BSE, SEBI, and IR RSS connectors (real, verified
+                          against live feeds), plus connectors/social/ -- a
+                          deliberately separate lane for Reddit. See
+                          docs/DATA_SOURCES.md.
 prompts/                     Versioned prompt files for S2/S3. Never inline a prompt
                           string in application code; see prompts/README.md.
 golden_set/                  Labeled evaluation data and its schema.
