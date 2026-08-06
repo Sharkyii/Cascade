@@ -1,4 +1,5 @@
 import { fetchAndEnqueue } from "./connectors/ir-rss";
+import { renderDashboard } from "./dashboard";
 import type { Env, RawIngestMessage } from "./env";
 import { processMessage } from "./pipeline/process";
 
@@ -15,7 +16,12 @@ export default {
       return Response.json(result);
     }
 
-    return new Response("Cascade Cloudflare pipeline. See cloudflare/README.md.", { status: 200 });
+    if (url.pathname === "/") {
+      const html = await renderDashboard(env);
+      return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+
+    return new Response("Not found. See / for the dashboard.", { status: 404 });
   },
 
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
