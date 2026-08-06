@@ -1,0 +1,19 @@
+{
+  "type": "record",
+  "name": "SocialRaw",
+  "namespace": "com.cascade.events",
+  "doc": "One piece of raw social content (Reddit, later possibly others). Key: platform+post_id. Topic: social.raw.v1. Deliberately separate from news.raw.v1 and never merged into news.deduped.v1/news.resolved.v1/news.events.v1: provenance is unverifiable, so this never becomes a confidence-scored fact the way a BSE/NSE/SEBI/IR filing does. See docs/DATA_SOURCES.md.",
+  "fields": [
+    { "name": "platform", "type": "string", "doc": "e.g. reddit. Not a general 'source' like NewsRaw's -- this schema is social-specific." },
+    { "name": "post_id", "type": "string", "doc": "Platform-native post ID." },
+    { "name": "content_hash", "type": "string" },
+    { "name": "community", "type": "string", "doc": "Subreddit name (or equivalent community identifier on other platforms)." },
+    { "name": "author", "type": ["null", "string"], "default": null, "doc": "Platform username. Null if deleted/unavailable." },
+    { "name": "title", "type": "string" },
+    { "name": "body", "type": "string" },
+    { "name": "url", "type": "string" },
+    { "name": "mentioned_tickers", "type": { "type": "array", "items": "string" }, "default": [], "doc": "Naive ticker/company-name matches found at ingestion time, for routing only. Not entity resolution, not a claim of accuracy -- unlike news.resolved.v1's primary_isin, this is not a confidence-scored resolution." },
+    { "name": "published_ts", "type": { "type": "long", "logicalType": "timestamp-millis" } },
+    { "name": "ingested_ts", "type": { "type": "long", "logicalType": "timestamp-millis" } }
+  ]
+}

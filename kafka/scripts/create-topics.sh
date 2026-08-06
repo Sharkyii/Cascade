@@ -34,6 +34,12 @@ create_topic news.events.v1     24 "${FOREVER}"     compact
 create_topic news.impacts.v1    24 "${NINETY_DAYS}" delete
 create_topic security.master.v1  6 "${FOREVER}"     compact
 
+# Deliberately separate from the news.* lineage -- see
+# schemas/avro/social_raw_v1.avsc and docs/DATA_SOURCES.md. Shorter
+# retention than news.raw.v1: this is a lower-durability signal, not a
+# source of truth candidate.
+create_topic social.raw.v1       6 "${SEVEN_DAYS}"  delete
+
 create_topic news.raw.v1.dlq       3 "${NINETY_DAYS}" delete
 create_topic news.deduped.v1.dlq   3 "${NINETY_DAYS}" delete
 create_topic news.resolved.v1.dlq  3 "${NINETY_DAYS}" delete
