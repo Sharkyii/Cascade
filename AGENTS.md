@@ -90,6 +90,31 @@ recommendations.
 - Before claiming a phase from the build order is complete, the corresponding
   verification step for that phase should actually have been run, not assumed.
 
+## The Cloudflare deployment (`cloudflare/`)
+
+This repo has a second, real implementation alongside the Docker Compose
+reference stack: a live deployment on Cloudflare Workers plus Neon,
+Upstash, and Neo4j Aura, built because self-hosting the reference stack
+needs a credit card everywhere and this combination doesn't. Read
+`docs/DEPLOYMENT.md` before touching anything in `cloudflare/` -- it has
+the full substitution table and reasoning, not just a summary.
+
+Constraints specific to that directory, because they trip up anyone
+assuming Workers behave like a normal Node.js server:
+
+- No raw TCP from Workers to Neo4j. Reads go through Aura's HTTP Query
+  API (`cloudflare/src/lib/neo4j-http.ts`); only offline/admin scripts
+  running outside the Workers runtime (like the security master loader)
+  use the real Bolt driver.
+- Redis access is via Upstash's REST client only, never a raw Redis
+  protocol connection.
+- Postgres access goes through the Hyperdrive binding, not a direct
+  connection string.
+- `cloudflare/` targets the free-tier substitution architecture in
+  `docs/DEPLOYMENT.md`, not the spec's literal Kafka design. Don't "fix"
+  it to look more like Kafka without re-reading why the substitution was
+  made in the first place.
+
 ## What not to do
 
 - Don't stand up Training Operator or Notebooks in the Kubeflow deployment. They are

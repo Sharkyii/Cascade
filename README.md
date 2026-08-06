@@ -128,10 +128,18 @@ reasoning behind each storage choice.
 
 ## Status
 
-This repository is at the start of Phase 1 in the build order below: a local skeleton
-that runs entirely on Docker Compose, with no Kubernetes cluster required to develop
-against it. Later phases add the model cascade, the graph write path, KServe
-deployment, the promotion gate, and chaos testing.
+This repository has two things in it now. The reference design below (Kafka, Redis,
+Neo4j, Postgres, KServe, Kubeflow) is at the start of Phase 1 in the build order: a
+local skeleton that runs entirely on Docker Compose, with no Kubernetes cluster
+required to develop against it. Later phases add the model cascade, the graph write
+path, KServe deployment, the promotion gate, and chaos testing.
+
+Alongside it, [cloudflare/](cloudflare/) is a real, live deployment of a first slice
+of the same system, running on Cloudflare Workers plus three free-tier managed
+services (Neon, Upstash, Neo4j Aura) instead of self-hosted infrastructure. It exists
+because that combination needed no new credit card anywhere, unlike every VM/VPS
+option. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the full reasoning, what's
+substituted for what, and what's gained and lost by doing it this way.
 
 ## Repository layout
 
@@ -149,7 +157,9 @@ prompts/                     Versioned prompt files for S2/S3. Never inline a pr
                           string in application code; see prompts/README.md.
 golden_set/                  Labeled evaluation data and its schema.
 docs/                        Architecture, data sources, graph model, evaluation,
-                          cost, runbook, and failure mode documentation.
+                          cost, runbook, deployment, and failure mode documentation.
+cloudflare/                  Live deployment: Cloudflare Workers + Neon + Upstash +
+                          Neo4j Aura. See docs/DEPLOYMENT.md and cloudflare/README.md.
 AGENTS.md                    How an AI coding agent should work in this repo.
 CLAUDE.md                    Claude Code specific project instructions.
 ```
