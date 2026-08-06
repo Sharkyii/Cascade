@@ -17,20 +17,26 @@
     "binding": "AI"
   },
 
-  // Not secret, just a URL -- replace with a real company IR RSS feed.
-  // See cloudflare/README.md.
+  // Not secret, just a URL. Pointed at BSE's official notices RSS for now
+  // (same feed already verified working in the local stack's
+  // connectors/bse.py) so this connector is genuinely live on first
+  // deploy rather than idle. Swap to a specific company's IR feed, or add
+  // a second scheduled connector for one, once you pick a company -- see
+  // cloudflare/README.md.
   "vars": {
-    "IR_RSS_FEED_URL": "REPLACE_WITH_A_REAL_IR_RSS_FEED_URL"
+    "IR_RSS_FEED_URL": "https://www.bseindia.com/data/xml/notices.xml"
   },
 
-  // Filled in by `wrangler hyperdrive create` once a Neon connection string
-  // exists; see cloudflare/README.md. Left blank until then.
-  "hyperdrive": [
-    {
-      "binding": "HYPERDRIVE",
-      "id": "REPLACE_WITH_HYPERDRIVE_ID"
-    }
-  ],
+  // Hyperdrive needs a real Postgres connection string to create (its ID
+  // is validated as a real resource at deploy time, unlike plain vars) --
+  // so this binding is added back once `wrangler hyperdrive create` runs
+  // against a real Neon connection string. Until then this section is
+  // commented out on purpose, not left with a placeholder that would
+  // block deployment. See cloudflare/README.md.
+  //
+  // "hyperdrive": [
+  //   { "binding": "HYPERDRIVE", "id": "<real id from wrangler hyperdrive create>" }
+  // ],
 
   "queues": {
     "producers": [

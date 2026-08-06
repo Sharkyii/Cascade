@@ -68,6 +68,12 @@ async function upsertEvent(
   entity: ResolutionResult,
   sentiment: SentimentResult,
 ): Promise<void> {
+  if (!env.HYPERDRIVE) {
+    throw new Error(
+      "HYPERDRIVE binding not configured yet -- see cloudflare/README.md. " +
+        "Dedup and entity resolution still ran; only the Postgres write was skipped.",
+    );
+  }
   const client = new Client({ connectionString: env.HYPERDRIVE.connectionString });
   await client.connect();
   try {
@@ -99,6 +105,19 @@ async function upsertEvent(
 }
 
 export async function processMessage(msg: RawIngestMessage, env: Env): Promise<void> {
+  if (
+    !env.UPSTASH_REDIS_REST_URL ||
+    !env.UPSTASH_REDIS_REST_TOKEN ||
+    !env.NEO4J_AURA_QUERY_API_URL ||
+    !env.NEO4J_AURA_USER ||
+    !env.NEO4J_AURA_PASSWORD
+  ) {
+    throw new Error(
+      "Upstash/Neo4j Aura secrets not configured yet -- see cloudflare/README.md. " +
+        "The connector is live and queueing messages; processing is paused until these are set.",
+    );
+  }
+
   const redis = createRedisClient({
     url: env.UPSTASH_REDIS_REST_URL,
     token: env.UPSTASH_REDIS_REST_TOKEN,
