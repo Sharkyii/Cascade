@@ -27,7 +27,10 @@ services:
       KAFKA_JMX_PORT: 9101
       KAFKA_JMX_HOSTNAME: localhost
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-      CLUSTER_ID: cascade-local-cluster-1
+      # Must be a base64-encoded 16-byte UUID for KRaft, not an arbitrary
+      # string. Generated with:
+      #   python3 -c "import base64,uuid; print(base64.urlsafe_b64encode(uuid.uuid4().bytes).decode().rstrip('='))"
+      CLUSTER_ID: c922oF5URhW5H5lIxwfFaw
     volumes:
       - kafka_data:/var/lib/kafka/data
     healthcheck:
@@ -78,7 +81,10 @@ services:
     image: redis:7.4-alpine
     container_name: cascade-redis
     ports:
-      - "6379:6379"
+      # Host port 6380, not 6379: this machine already has an unrelated
+      # Redis container bound to 6379. Internal service-to-service traffic
+      # inside the compose network still uses redis:6379 regardless.
+      - "6380:6379"
     command: >
       redis-server
       --appendonly yes

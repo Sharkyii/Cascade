@@ -9,7 +9,7 @@ CREATE SCHEMA IF NOT EXISTS cascade;
 -- This is the audit trail: what did the system emit, and when.
 CREATE TABLE IF NOT EXISTS cascade.event_audit_log (
     content_hash        TEXT PRIMARY KEY,
-    event_id            TEXT NOT NULL,
+    event_id            TEXT NOT NULL UNIQUE,
     primary_isin        TEXT NOT NULL,
     event_type          TEXT NOT NULL,
     sentiment           TEXT,
