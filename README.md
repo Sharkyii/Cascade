@@ -49,6 +49,58 @@ services, red cylinders are the stores, and the dotted lines are the lookups eac
 stage makes. A separate, unrelated Cloudflare Workers deployment of an early slice
 also exists; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
+## Key terms
+
+| Term | Meaning here |
+|---|---|
+| **Kafka topic** | A durable, ordered message log. Producers append messages; consumers read them and remember how far they got (the **offset**). If a consumer crashes, it resumes from its last committed offset. |
+| **Avro + Schema Registry** | Messages are encoded in Avro with a strict schema (`schemas/avro/`). Schema Registry checks every message matches, so malformed data can't slip through. |
+| **ISIN** | The official 12-character ID of a listed security, e.g. `INE002A01018` for Reliance Industries. |
+| **content_hash** | A SHA-256 fingerprint of an item's title and URL. Its permanent ID, and the key every write is deduplicated on. |
+| **Redis** | Fast in-memory key-value store. `dd:*` keys belong to dedup, `ent:*` keys to the entity alias cache. |
+| **Neo4j** | Graph database holding companies, their aliases and sectors. Used for name lookup now, and for supplier/customer impact queries later. |
+| **DLQ** | Dead-letter queue: a `<topic>.dlq` Kafka topic where messages that can't be processed are parked, with the reason attached. |
+
+## How one news item flows through
+
+Say BSE publishes *"Reliance Industries Limited – Board meeting intimation"*.
+
+1. **Connector** ([connectors/bse.py](connectors/bse.py)). Fetches BSE's official RSS
+   feed and builds a record: title, body, URL, `content_hash`, and three timestamps
+   (`published_ts`, when BSE published it; `ingested_ts`, when we fetched it; and
+   `event_ts`, when the event happens, if known). Anything time-based uses
+   `published_ts`. Sends the record to `news.raw.v1`.
+2. **Dedup** ([dedup_consumer.py](services/streaming/dedup_consumer.py)). Asks "have we
+   seen this already?"
+   - Exact repeat: the same `content_hash`, checked in Redis with `SET NX`.
+   - Near-duplicate: the same story reworded. Each text gets a 64-bit **SimHash**
+     fingerprint, in which similar texts differ in only a few bits; 3 bits or fewer
+     counts as a duplicate. To avoid comparing against every past article, the
+     fingerprint is split into 4 bands of 16 bits, and only articles sharing a band
+     are compared (**LSH**).
+   - New items go to `news.deduped.v1`; near-duplicates are dropped.
+3. **Entity resolution**
+   ([entity_resolution_consumer.py](services/streaming/entity_resolution_consumer.py)).
+   Asks "which company is this about?" It finds a known company name or alias in the
+   text, then resolves it to an ISIN, trying the cheapest lookup first:
+   - the Redis alias cache (confidence 1.0),
+   - then the Neo4j fulltext index (0.95),
+   - then fuzzy text matching,
+   - otherwise **unresolved**.
+
+   The result goes to `news.resolved.v1`, keyed by ISIN, so one company's news stays
+   in order.
+4. **Postgres sink** ([postgres_sink.py](services/streaming/postgres_sink.py)). Inserts
+   one row per item into `cascade.resolved_news` with
+   `ON CONFLICT (content_hash) DO NOTHING`.
+5. **API** ([services/api/app.py](services/api/app.py)). Serves
+   `/companies/INE002A01018/news`, newest first, page by page.
+
+The dedup and resolution *decisions* live in pure functions
+([simhash.py](services/dedup/simhash.py), [resolver.py](services/entity_resolution/resolver.py))
+with no database code, so they're unit tested without anything running. The
+`services/streaming/` files only move data in and out.
+
 ## How it handles failure
 
 - **At-least-once delivery.** A consumer commits a message's offset only after Kafka
@@ -150,6 +202,19 @@ scripts/                 send_sample_news.py: synthetic test messages.
 cloudflare/              Separate live deployment of an early slice on Cloudflare Workers.
 docs/                    Architecture, runbook, failure modes, data sources.
 ```
+
+## Other parts of the repo
+
+- **[cloudflare/](cloudflare/)**: a separate, live free-tier deployment of an early
+  slice, on Cloudflare Workers with Neon (Postgres), Upstash (Redis) and Neo4j Aura,
+  chosen because none of them needed a credit card. See
+  [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- **[connectors/social/](connectors/social/)**: Reddit posts go to their own topic,
+  `social.raw.v1`, and never enter the main pipeline. Social media can't be verified
+  the way an exchange filing can, so it's kept apart. See
+  [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md).
+- **[prompts/](prompts/) and [golden_set/](golden_set/)**: groundwork for the planned
+  model step. Not used by anything that runs today.
 
 ## Planned (not built)
 
