@@ -1,40 +1,41 @@
-"""Production Redis wiring for the `dd:*` prefix (spec section 5.1,
-docs/ARCHITECTURE.md section 5.1).
+"""Production Redis wiring for the `dd:*` prefix (dedup memory).
 
-This is the only new I/O in the dedup path: the actual near-duplicate
-decision logic is entirely services/dedup/simhash.py, already unit tested
-and untouched here. This module just gives that logic somewhere real to
-read and write band membership.
+The near-duplicate decision logic is services/dedup/minhash.py (pure, unit
+tested). This module only stores and looks up what that logic needs.
 
-Key shapes:
-    dd:seen:{content_hash}       -> "1", or "dup:{other_hash}" once this document
-                                   is found to be a near-duplicate of another
-                                   (SETNX, exact-hash pre-check; the stored
-                                   decision makes a redelivery get the same answer)
-    dd:band:{band_index}:{value} -> Set of content_hash   (candidates sharing a band)
-    dd:fp:{content_hash}         -> fingerprint (decimal string)  (for exact Hamming
-                                   distance once band candidates are found)
+Key shapes (all expire after 30 days):
+    dd:seen:{content_hash}         -> "1", or "dup:{other_hash}" once this item is
+                                      found to be a near-duplicate of another
+                                      (SET NX: the cheap exact-repeat check, and
+                                      the stored decision a redelivery gets back)
+    dd:mh:band:{i}:{band_key}      -> set of content_hashes sharing MinHash band i
+    dd:mh:sig:{content_hash}       -> the item's MinHash signature (hex), for the
+                                      full similarity check on band candidates
 
-Redis being down must degrade the system, not stop it (spec section 12):
-every public function here lets a redis.RedisError propagate rather than
-swallowing it, and services/streaming/dedup_consumer.py is the layer that
-decides to degrade (treat as "not a duplicate, process anyway") rather
-than crash. Keeping that decision at the consumer, not here, is
-deliberate: a library function shouldn't quietly decide "how the caller
-wants to fail."
+The older SimHash keys (dd:band:*, dd:fp:*) are no longer written and
+expire on their own. During that window an item is only compared with
+items indexed under MinHash; exact repeats are still caught by dd:seen,
+and by Postgres ON CONFLICT downstream.
+
+Order matters for speed: the exact-repeat check runs first, and the
+MinHash signature is computed only for an item that is actually new. A
+re-fetched or redelivered item costs one Redis call and no hashing.
+
+Redis being down must degrade the system, not stop it: functions here let
+redis.RedisError propagate, and dedup_consumer.py decides to degrade
+("not a duplicate, process anyway") rather than crash.
 """
 
 from __future__ import annotations
 
 import os
+from typing import Callable
 
 import redis
 
-from services.dedup.simhash import band_values, hamming_distance
+from services.dedup.minhash import band_keys, decode, encode, similarity, THRESHOLD
 
-DEDUP_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days, per docs/ARCHITECTURE.md section 5.1
-NUM_BANDS = 4
-SIMHASH_THRESHOLD = 3
+DEDUP_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days, per docs/ARCHITECTURE.md
 
 
 def client_from_env() -> redis.Redis:
@@ -49,70 +50,70 @@ def client_from_env() -> redis.Redis:
 
 
 def mark_seen_if_new(client: redis.Redis, content_hash: str) -> bool:
-    """Exact-hash pre-check. Returns True if this is the first time we've
-    seen this content_hash (a real SETNX, not a get-then-set race)."""
+    """Exact-repeat check. True the first time a content_hash is seen (a
+    real SET NX, not a get-then-set race)."""
     return bool(client.set(f"dd:seen:{content_hash}", "1", nx=True, ex=DEDUP_TTL_SECONDS))
 
 
-def store_fingerprint(client: redis.Redis, content_hash: str, fingerprint: int) -> None:
+def store_signature(client: redis.Redis, content_hash: str, sig: list[int]) -> None:
     pipe = client.pipeline()
-    pipe.set(f"dd:fp:{content_hash}", str(fingerprint), ex=DEDUP_TTL_SECONDS)
-    for band_index, band_value in enumerate(band_values(fingerprint, NUM_BANDS)):
-        key = f"dd:band:{band_index}:{band_value}"
-        pipe.sadd(key, content_hash)
-        pipe.expire(key, DEDUP_TTL_SECONDS)
+    pipe.set(f"dd:mh:sig:{content_hash}", encode(sig), ex=DEDUP_TTL_SECONDS)
+    for i, key in enumerate(band_keys(sig)):
+        band = f"dd:mh:band:{i}:{key}"
+        pipe.sadd(band, content_hash)
+        pipe.expire(band, DEDUP_TTL_SECONDS)
     pipe.execute()
 
 
 def find_near_duplicate(
-    client: redis.Redis,
-    content_hash: str,
-    fingerprint: int,
-    threshold: int = SIMHASH_THRESHOLD,
+    client: redis.Redis, content_hash: str, sig: list[int], threshold: float = THRESHOLD
 ) -> str | None:
-    """Looks up band candidates and does exact Hamming distance on each,
-    per spec section 5.1 ("Lookup gets candidates from all 4 bands, then
-    exact Hamming distance on candidates only"). Returns the content_hash
-    of the first near-duplicate found, or None.
-    """
-    candidates: set[str] = set()
-    for band_index, band_value in enumerate(band_values(fingerprint, NUM_BANDS)):
-        key = f"dd:band:{band_index}:{band_value}"
-        candidates.update(client.smembers(key))
+    """Collect candidates that share at least one band, then run the full
+    similarity check on those only. Returns the content_hash of the most
+    similar near-duplicate, or None."""
+    pipe = client.pipeline()
+    for i, key in enumerate(band_keys(sig)):
+        pipe.smembers(f"dd:mh:band:{i}:{key}")
+    candidates: set[str] = set().union(*pipe.execute())
     candidates.discard(content_hash)
-
     if not candidates:
         return None
 
-    fingerprint_strings = client.mget([f"dd:fp:{c}" for c in candidates])
-    for candidate_hash, candidate_fp in zip(candidates, fingerprint_strings):
-        if candidate_fp is None:
+    ordered = sorted(candidates)
+    stored = client.mget([f"dd:mh:sig:{c}" for c in ordered])
+    best, best_score = None, threshold
+    for candidate, encoded in zip(ordered, stored):
+        if encoded is None:
             continue
-        if hamming_distance(fingerprint, int(candidate_fp)) <= threshold:
-            return candidate_hash
-    return None
+        score = similarity(sig, decode(encoded))
+        if score >= best_score:
+            best, best_score = candidate, score
+    return best
 
 
-def check_and_record(client: redis.Redis, content_hash: str, fingerprint: int) -> str | None:
-    """The full dedup decision: exact-hash check, then near-duplicate
-    check, then record this document's own fingerprint for future
-    comparisons.
+def check_and_record(
+    client: redis.Redis, content_hash: str, compute_signature: Callable[[], list[int]]
+) -> str | None:
+    """The full dedup decision. Returns the content_hash this item
+    duplicates, or None if it's new.
 
-    Returns the content_hash of whatever this duplicates, or None if it's
-    genuinely new. A content_hash seen before returns either itself (it
-    was kept the first time) or the hash it was a near-duplicate of (it
-    was dropped the first time). The stored decision makes a redelivered
-    message get the same answer it got on its first pass.
+    A content_hash seen before returns its stored decision: itself (it was
+    kept) or the hash it was a near-duplicate of (it was dropped), without
+    computing a signature. A new item's signature is computed, checked
+    against band candidates, and stored for future comparisons.
     """
     seen_key = f"dd:seen:{content_hash}"
     if not mark_seen_if_new(client, content_hash):
         previous = client.get(seen_key)
         if previous and previous.startswith("dup:"):
             return previous[len("dup:"):]
-        return content_hash  # exact repeat of a document that was kept
+        return content_hash  # exact repeat of an item that was kept
 
-    duplicate_of = find_near_duplicate(client, content_hash, fingerprint)
+    sig = compute_signature()
+    if not sig:  # no words to compare
+        return None
+    duplicate_of = find_near_duplicate(client, content_hash, sig)
     if duplicate_of is not None:
         client.set(seen_key, f"dup:{duplicate_of}", ex=DEDUP_TTL_SECONDS)
-    store_fingerprint(client, content_hash, fingerprint)
+    store_signature(client, content_hash, sig)
     return duplicate_of

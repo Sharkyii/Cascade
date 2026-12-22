@@ -30,7 +30,7 @@ flowchart TD
     classDef dlq fill:#f3f4f6,stroke:#6b7280,color:#111827
 
     SRC["BSE / SEBI RSS"]:::source --> Conn["Connectors"]:::worker --> T1[["news.raw.v1"]]:::topic
-    T1 --> Dedup["Dedup consumer<br/>SimHash LSH"]:::worker --> T2[["news.deduped.v1"]]:::topic
+    T1 --> Dedup["Dedup consumer<br/>MinHash LSH"]:::worker --> T2[["news.deduped.v1"]]:::topic
     T2 --> ER["Entity resolution consumer<br/>cache → graph → fuzzy"]:::worker --> T3[["news.resolved.v1"]]:::topic
     T3 --> Sink["Postgres sink<br/>ON CONFLICT DO NOTHING"]:::worker --> PG[("Postgres<br/>resolved_news")]:::store
     PG --> API["Query API (FastAPI)<br/>/companies/{isin}/news · /news · /health"]:::worker
@@ -72,13 +72,22 @@ Say BSE publishes *"Reliance Industries Limited – Board meeting intimation"*.
    `published_ts`. Sends the record to `news.raw.v1`.
 2. **Dedup** ([dedup_consumer.py](services/streaming/dedup_consumer.py)). Asks "have we
    seen this already?"
-   - Exact repeat: the same `content_hash`, checked in Redis with `SET NX`.
-   - Near-duplicate: the same story reworded. Each text gets a 64-bit **SimHash**
-     fingerprint, in which similar texts differ in only a few bits; 3 bits or fewer
-     counts as a duplicate. To avoid comparing against every past article, the
-     fingerprint is split into 4 bands of 16 bits, and only articles sharing a band
-     are compared (**LSH**).
+   - Exact repeat: the same `content_hash`, checked first in Redis with `SET NX`. A
+     repeat is answered right there, with no hashing at all.
+   - Near-duplicate: the same story reworded. A new item's text is cut into
+     overlapping 3-word phrases, and **MinHash** (128 hash functions, via the Rust
+     library [rensa](https://pypi.org/project/rensa/)) summarises that set as 128
+     numbers. The share of matching numbers between two items estimates how many
+     phrases they share; 0.7 or more counts as a duplicate.
+   - To avoid comparing against every past article, the 128 numbers are cut into
+     32 bands of 4, and only articles sharing a band are compared in full (**LSH**).
    - New items go to `news.deduped.v1`; near-duplicates are dropped.
+
+   Why MinHash rather than SimHash, measured on 2026-12-22: SimHash (≤3 bits) caught
+   only 40% of 40-word notices with one word changed, and loosening it wrongly
+   matched different real SEBI notices, which are formulaic. MinHash at 0.7 caught
+   100% of one-word edits, matched none of 528 pairs of distinct live BSE/SEBI
+   notices, and is about 30× faster to compute.
 3. **Entity resolution**
    ([entity_resolution_consumer.py](services/streaming/entity_resolution_consumer.py)).
    Asks "which company is this about?" It finds a known company name or alias in the
@@ -97,7 +106,7 @@ Say BSE publishes *"Reliance Industries Limited – Board meeting intimation"*.
    `/companies/INE002A01018/news`, newest first, page by page.
 
 The dedup and resolution *decisions* live in pure functions
-([simhash.py](services/dedup/simhash.py), [resolver.py](services/entity_resolution/resolver.py))
+([minhash.py](services/dedup/minhash.py), [resolver.py](services/entity_resolution/resolver.py))
 with no database code, so they're unit tested without anything running. The
 `services/streaming/` files only move data in and out.
 
@@ -150,7 +159,7 @@ Docker Compose on the same box. Measured 2026-12-22.
 
 | What | Result |
 |---|---|
-| Dedup consumer | 193 msg/s (1,000 messages, one process) |
+| Dedup consumer | 397 msg/s for new items (1,000 messages, one process; was 193 with SimHash) |
 | Entity resolution consumer | 117 msg/s (three Neo4j round trips per message: the bottleneck) |
 | Postgres sink | 495 msg/s |
 | Company news query, 200k rows | 0.27 ms in Postgres, index-only scan, no sort step (`EXPLAIN ANALYZE`) |
@@ -188,7 +197,7 @@ Unit tests need nothing running: `cd services && pytest`.
 ```
 connectors/              BSE and SEBI RSS connectors (real feeds), plus a separate
                          Reddit lane (connectors/social/) that never feeds the pipeline.
-services/dedup/          SimHash near-duplicate detection (pure functions, unit tested).
+services/dedup/          MinHash near-duplicate detection (pure functions, unit tested).
 services/entity_resolution/  Name -> ISIN resolution chain (pure, unit tested).
 services/streaming/      Kafka consumers, the Postgres sink, DLQ handling, and the
                          Redis / Neo4j wiring.
