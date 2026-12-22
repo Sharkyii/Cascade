@@ -1,9 +1,9 @@
 """Kafka consumer: news.raw.v1 -> news.deduped.v1.
 
-The dedup decision logic is entirely services/dedup/simhash.py (pure,
-unit tested, untouched here). This file is the I/O shell: Kafka
-consume/produce plus Redis-backed band/seen-set checks via
-services/streaming/redis_dedup.py.
+The dedup decision logic is services/dedup/minhash.py (pure, unit
+tested): MinHash over 3-word phrases, near-duplicate at similarity
+>= 0.7. This file is the I/O shell: Kafka consume/produce plus the
+Redis-backed seen-set and band lookups in services/streaming/redis_dedup.py.
 
 Bad messages (not valid Avro, missing fields) go to news.raw.v1.dlq and
 the consumer keeps going; other errors are retried 1s/4s/16s first. See
@@ -34,6 +34,7 @@ import logging
 import redis as redis_lib
 from confluent_kafka.serialization import MessageField, SerializationContext
 
+from services.dedup.minhash import signature as minhash_signature
 from services.dedup.simhash import simhash, to_signed_64
 from services.streaming.dlq import BadMessage, DeadLetterQueue, with_retries_and_dlq
 from services.streaming.kafka_io import (
@@ -58,11 +59,11 @@ def process_one(value: dict, redis_client: redis_lib.Redis, producer, serializer
     """Returns True if a deduped record was produced, False if this
     message was dropped as a duplicate."""
     text = f"{value['title']}\n{value['body']}"
-    fingerprint = simhash(text)
 
     duplicate_of = None
     try:
-        duplicate_of = check_and_record(redis_client, value["content_hash"], fingerprint)
+        # The MinHash signature is only computed if the content_hash is new.
+        duplicate_of = check_and_record(redis_client, value["content_hash"], lambda: minhash_signature(text))
     except redis_lib.RedisError as exc:
         logger.warning("Redis unavailable (%s); degrading to no-dedup for %s", exc, value["content_hash"])
 
@@ -75,7 +76,9 @@ def process_one(value: dict, redis_client: redis_lib.Redis, producer, serializer
         "content_hash": value["content_hash"],
         "member_content_hashes": [value["content_hash"]],
         "source_urls": [value["url"]],
-        "simhash": to_signed_64(fingerprint),  # Avro's `long` is signed; see simhash.py's to_signed_64 docstring
+        # Required by the news.deduped.v1 schema. Avro's `long` is signed;
+        # see simhash.py's to_signed_64 docstring.
+        "simhash": to_signed_64(simhash(text)),
         "title": value["title"],
         "body": value["body"],
         "published_ts": value["published_ts"],

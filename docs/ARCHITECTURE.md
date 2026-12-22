@@ -26,7 +26,7 @@ BSE / SEBI RSS
   news.raw.v1  (key: source_id) ---- bad messages ---> news.raw.v1.dlq
         |
         v
-  Dedup consumer  --- Redis: SimHash band index, seen-set (dd:*)
+  Dedup consumer  --- Redis: seen-set, MinHash band index (dd:*)
         |
         v
   news.deduped.v1  (key: cluster_id) ---- bad messages ---> news.deduped.v1.dlq
@@ -55,7 +55,7 @@ propagation to `news.impacts.v1`, and a review queue.
 SEBI connectors (`connectors/bse.py`, `connectors/sebi.py`) fetching their
 official RSS feeds and producing real Avro messages into `news.raw.v1`;
 the dedup consumer (`services/streaming/dedup_consumer.py`) reading it,
-computing SimHash against real Redis `dd:*` state, and producing to
+checking MinHash near-duplicates against real Redis `dd:*` state, and producing to
 `news.deduped.v1`; the entity resolution consumer
 (`services/streaming/entity_resolution_consumer.py`) reading that,
 resolving against real Redis `ent:*` cache and Neo4j, and producing to

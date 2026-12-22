@@ -116,3 +116,30 @@ def test_to_signed_64_matches_real_simhash_output():
     # real, not just synthetic edge-case integers.
     fp = simhash(RELIANCE_ORIGINAL)
     assert from_signed_64(to_signed_64(fp)) == fp
+
+
+def _simhash_reference(text):
+    """The original pure-Python loop, kept here to prove the numpy version
+    gives exactly the same fingerprints."""
+    from simhash import _token_hash
+
+    tokens = tokenize(text)
+    if not tokens:
+        return 0
+    weights = [0] * 64
+    for token in tokens:
+        h = _token_hash(token)
+        for bit in range(64):
+            weights[bit] += 1 if (h >> bit) & 1 else -1
+    return sum(1 << bit for bit in range(64) if weights[bit] > 0)
+
+
+def test_numpy_simhash_matches_original_loop():
+    import random
+
+    rng = random.Random(3)
+    vocab = [f"w{i}" for i in range(500)] + ["reliance", "ltd", "board", "2026"]
+    texts = [RELIANCE_ORIGINAL, RELIANCE_WIRE_REPUBLISH, UNRELATED, "", "!!!", "a a a b"]
+    texts += [" ".join(rng.choices(vocab, k=rng.randint(1, 600))) for _ in range(200)]
+    for t in texts:
+        assert simhash(t) == _simhash_reference(t), t[:40]

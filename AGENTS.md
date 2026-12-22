@@ -97,7 +97,7 @@ resolution Kafka consumers, the Postgres sink, the query API
 (`services/api/`), and their Redis/Neo4j/Postgres wiring all run against
 live data -- see `docs/RUNBOOK.md` for exact commands and what a real run
 looks like. The dedup and resolution *decision logic* stays exactly what's
-in `services/dedup/simhash.py` and `services/entity_resolution/resolver.py`
+in `services/dedup/minhash.py` and `services/entity_resolution/resolver.py`
 (pure, unit tested); `services/streaming/*.py` is I/O only. Don't move
 decision logic into the streaming layer or vice versa -- that separation
 is what let the pure functions get unit tested without any infra running
@@ -117,6 +117,12 @@ Every consumer uses `kafka_io.consume_loop` and `dlq.with_retries_and_dlq`:
 commit only after the output is confirmed, rewind on an outage
 (`RedeliverLater`), DLQ a bad message. Don't hand-roll a poll loop that
 commits on its own; that's how messages get lost.
+
+Dedup decides with MinHash (`services/dedup/minhash.py`, similarity >= 0.7
+over 3-word phrases), not SimHash: SimHash measured far less accurate on
+short, formulaic filings. SimHash is still computed for kept items only to
+fill `news.deduped.v1`'s required `simhash` field. MinHash signatures are
+stored in Redis and compared across processes, so the seed must stay fixed.
 
 Avro's `long` is signed 64-bit; SimHash fingerprints are unsigned 64-bit.
 Use `to_signed_64`/`from_signed_64` in `services/dedup/simhash.py` at any
