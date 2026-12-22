@@ -5,6 +5,10 @@ unit tested, untouched here). This file is the I/O shell: Kafka
 consume/produce plus Redis-backed band/seen-set checks via
 services/streaming/redis_dedup.py.
 
+Bad messages (not valid Avro, missing fields) go to news.raw.v1.dlq and
+the consumer keeps going; other errors are retried 1s/4s/16s first. See
+dlq.py.
+
 At-least-once delivery: the input offset is committed only after Kafka
 confirms the deduped record was written (see kafka_io.py). A redelivered
 message gets the same dedup decision it got the first time, because the
@@ -31,6 +35,7 @@ import redis as redis_lib
 from confluent_kafka.serialization import MessageField, SerializationContext
 
 from services.dedup.simhash import simhash, to_signed_64
+from services.streaming.dlq import BadMessage, DeadLetterQueue, with_retries_and_dlq
 from services.streaming.kafka_io import (
     consume_loop,
     make_avro_deserializer,
@@ -96,17 +101,20 @@ def run(
     producer, serializer = make_avro_producer_pair(
         schema_registry_url, schema_path("news_deduped_v1.avsc"), bootstrap_servers
     )
+    dlq = DeadLetterQueue(producer, SOURCE_TOPIC, group_id)
     redis_client = client_from_env()
     produced = 0
 
     def handle(msg) -> None:
         nonlocal produced
         value = deserializer(msg.value(), SerializationContext(SOURCE_TOPIC, MessageField.VALUE))
+        if value is None:
+            raise BadMessage("empty message value")
         if process_one(value, redis_client, producer, serializer):
             produced += 1
 
     try:
-        processed = consume_loop(consumer, handle, max_messages, poll_timeout)
+        processed = consume_loop(consumer, with_retries_and_dlq(handle, dlq), max_messages, poll_timeout)
     finally:
         consumer.close()
 

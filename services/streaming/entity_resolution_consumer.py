@@ -6,6 +6,10 @@ tested, untouched here). This file is the I/O shell: Kafka
 consume/produce plus the Redis alias cache and Neo4j fulltext lookups in
 services/streaming/redis_entity_cache.py and neo4j_entity_lookup.py.
 
+Bad messages (not valid Avro, missing fields) go to news.deduped.v1.dlq and
+the consumer keeps going; other errors are retried 1s/4s/16s first. See
+dlq.py.
+
 At-least-once delivery: the input offset is committed only after Kafka
 confirms the resolved record was written (see kafka_io.py).
 
@@ -37,6 +41,7 @@ import redis as redis_lib
 from confluent_kafka.serialization import MessageField, SerializationContext
 
 from services.entity_resolution.resolver import ResolutionResult, normalize_name, resolve
+from services.streaming.dlq import BadMessage, DeadLetterQueue, with_retries_and_dlq
 from services.streaming.kafka_io import (
     consume_loop,
     make_avro_deserializer,
@@ -123,15 +128,18 @@ def run(
     producer, serializer = make_avro_producer_pair(
         schema_registry_url, schema_path("news_resolved_v1.avsc"), bootstrap_servers
     )
+    dlq = DeadLetterQueue(producer, SOURCE_TOPIC, group_id)
     redis_client = client_from_env()
     neo4j_driver = driver_from_env()
 
     def handle(msg) -> None:
         value = deserializer(msg.value(), SerializationContext(SOURCE_TOPIC, MessageField.VALUE))
+        if value is None:
+            raise BadMessage("empty message value")
         process_one(value, redis_client, neo4j_driver, producer, serializer)
 
     try:
-        processed = consume_loop(consumer, handle, max_messages, poll_timeout)
+        processed = consume_loop(consumer, with_retries_and_dlq(handle, dlq), max_messages, poll_timeout)
     finally:
         consumer.close()
         neo4j_driver.close()
