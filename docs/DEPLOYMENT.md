@@ -2,10 +2,8 @@
 
 Cascade has two implementations now, not one.
 
-**The reference design** -- Kafka, Redis, Neo4j, Postgres, KServe, Kubeflow,
-runnable locally via `docker-compose.yml` -- is what the rest of this repo's
-documentation describes, and stays the target architecture for a real
-production deployment on a Kubernetes cluster with GPU nodes.
+**The reference design** -- Kafka, Redis, Neo4j, Postgres, runnable locally via `docker-compose.yml` --
+is what the rest of this repo's documentation describes.
 
 **The Cloudflare deployment** (`cloudflare/`) is a real, live, working
 implementation of a first slice of that same system, built because the
@@ -33,7 +31,6 @@ differently."
 | Object store (MinIO/S3) | Cloudflare R2 | Not wired up yet -- R2 needs a one-time "Enable R2" click in the dashboard that hasn't happened. Raw document archival is a gap in the current deployment, not a design decision. |
 | KServe (S1 FinBERT) | Workers AI, `@cf/huggingface/distilbert-sst-2-int8` | A real fidelity loss, not just a hosting change: this is SST-2 binary sentiment (positive/negative, trained on movie reviews), not FinBERT's 3-way finance-tuned classification. Flagged, not hidden. |
 | KServe (S2/S3 LLM) | Workers AI Qwen instruct models | Not built yet in this deployment |
-| Kubeflow / Katib | Not replaced | Out of scope for the Cloudflare deployment entirely. No batch/scheduled orchestration plane exists here; the one Cron Trigger in `cloudflare/wrangler.jsonc` covers the one connector that exists so far. |
 
 ## Why Kafka became a Postgres table instead of a Kafka-compatible service
 
@@ -78,7 +75,7 @@ match), sentiment classification, and an idempotent upsert into Neon.
 
 **Not built:** S2/S3 LLM verification and structured extraction, impact
 propagation, the review queue, R2 archival (blocked on a manual dashboard
-step), the promotion gate, additional connectors, and any orchestration
-plane equivalent to Kubeflow. These follow the same phase-by-phase,
+step), the promotion gate, additional connectors, and any scheduled
+batch jobs. These follow the same phase-by-phase,
 verify-before-proceeding discipline as the rest of this repo's build order --
 they're just not started yet.

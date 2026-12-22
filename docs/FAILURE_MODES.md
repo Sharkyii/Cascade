@@ -1,19 +1,20 @@
 # Failure modes
 
-Failures this system is designed to handle explicitly, and the required
-behaviour for each. Chaos testing at least three of these before declaring
-any phase involving them "done" is part of the spec, not optional
-hardening; results land in the table below as they're run.
+Failures this system is designed to handle explicitly, the required
+behaviour for each, and whether it has been drilled against the real
+Compose stack. Drill details are in `docs/RUNBOOK.md`. The local stack is
+a single Kafka broker, so broker *replication* (RF=3,
+`min.insync.replicas=2`) can't be tested here.
 
 | Failure | Required behaviour | Chaos tested? |
 |---|---|---|
-| Redis down | Degrade, don't stop: dedup falls back to exact-hash matching via Postgres, entity cache falls through to a direct Neo4j read, inference cache simply misses (recompute). | Not yet. Needs the streaming spine (Phase 4) built first. |
-| Neo4j down | Buffer in Kafka; consumer lag growing is fine. Entity resolution falls back to the materialized security-master state instead of a live graph read. Messages are never dropped. | Not yet. |
-| GPU / KServe unavailable | Consumer lag grows and is visible. The system does not silently fall back to a worse model to keep latency down; it alerts instead. | Not yet. Needs KServe deployed (Phase 6). |
-| Kafka broker loss | `min.insync.replicas=2`, replication factor 3. Producers block rather than lose data. | Not applicable to local dev (single-broker Compose setup); needs a multi-broker environment to test meaningfully. |
-| Poison message | Three retries with exponential backoff (1s/4s/16s), then DLQ. The partition is never blocked indefinitely by one bad message. | Not yet. |
-| Duplicate delivery | Harmless by construction: every sink upserts on `content_hash`. Tested by replaying a partition and confirming no duplicate state. | Not yet. Needs the streaming spine built first; this is also the idempotency test called for in spec section 8.4. |
-| Schema change upstream | Fails Schema Registry validation, goes to DLQ, alerts. Never silently coerced into a shape that happens to parse. | Not yet. |
+| Redis down | Degrade, don't stop: dedup treats every message as new (downstream `ON CONFLICT` still drops exact repeats), entity cache falls through to a direct Neo4j read. | Unit tested (`test_entity_resolution_consumer.py`); not yet drilled live. |
+| Neo4j down | Entity resolution keeps running and marks messages `unresolved` (never auto-published). Messages are never dropped. (The spec's fallback to a materialized security-master copy isn't built.) | Yes, 2026-12-22: 20/20 messages came through `unresolved`, no crash; resolution recovered on restart. See `docs/RUNBOOK.md`. |
+| Kafka down | Offsets are committed only after output is confirmed, so nothing is lost; consumers rewind and retry with backoff until the broker is back. | Yes, 2026-12-22: Kafka stopped 30s mid-run, 300/300 messages reached Postgres, no duplicates. |
+| Postgres down | Sink doesn't commit and waits; nothing is sent to the DLQ for an outage. `/health` returns 503. | Yes, 2026-12-22: 20/20 rows written after restart, 0 DLQ. |
+| Poison message | Undecodable or malformed: straight to `<topic>.dlq`. Other errors: three retries (1s/4s/16s), then DLQ. The partition is never blocked by one bad message. | Yes, 2026-12-22: a non-Avro message landed in `news.raw.v1.dlq`, consumer kept going. |
+| Duplicate delivery | Harmless by construction: the Postgres sink inserts with `ON CONFLICT (content_hash) DO NOTHING`. | Yes, 2026-12-22: replaying `news.resolved.v1` with a new group inserted 0 rows. |
+| Schema change upstream | Fails Avro decoding and goes to the DLQ. Never silently coerced into a shape that happens to parse. (No alerting yet.) | Covered by the poison-message drill. |
 
 ## Why Redis and Neo4j failures degrade rather than stop the system
 

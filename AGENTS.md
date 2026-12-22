@@ -50,7 +50,7 @@ recommendations.
 - Prefer small, verifiable changes over large speculative ones. The build order in
   the spec (`docs/ARCHITECTURE.md` has a summary, the original spec has the full
   version) exists because each phase should be checkable before the next one starts.
-  Don't jump ahead to KServe deployment while the dedup processor is still unproven.
+  Don't jump ahead to new components while an earlier stage is still unproven.
 - When you hit a design decision the spec leaves open (partition key strategy, cache
   TTLs, cap depth on graph traversal), make a choice, document why in the relevant
   doc under `docs/`, and move on. Don't leave a `TODO: decide this later` in code
@@ -93,7 +93,8 @@ recommendations.
 ## The streaming spine (`connectors/`, `services/streaming/`)
 
 Real, not scaffolded: BSE and SEBI connectors, the dedup and entity
-resolution Kafka consumers, and their Redis/Neo4j wiring all run against
+resolution Kafka consumers, the Postgres sink, the query API
+(`services/api/`), and their Redis/Neo4j/Postgres wiring all run against
 live data -- see `docs/RUNBOOK.md` for exact commands and what a real run
 looks like. The dedup and resolution *decision logic* stays exactly what's
 in `services/dedup/simhash.py` and `services/entity_resolution/resolver.py`
@@ -112,34 +113,16 @@ this boundary exists specifically because social content's provenance
 can't be verified the way a filing's can, and merging the lanes would
 quietly turn Reddit chatter into a "confidence-scored fact."
 
+Every consumer uses `kafka_io.consume_loop` and `dlq.with_retries_and_dlq`:
+commit only after the output is confirmed, rewind on an outage
+(`RedeliverLater`), DLQ a bad message. Don't hand-roll a poll loop that
+commits on its own; that's how messages get lost.
+
 Avro's `long` is signed 64-bit; SimHash fingerprints are unsigned 64-bit.
 Use `to_signed_64`/`from_signed_64` in `services/dedup/simhash.py` at any
 serialization boundary, or you'll hit `OverflowError: Python int too
 large to convert to C long` on roughly half of all real fingerprints (the
 half with the top bit set) -- found this the hard way.
-
-## Kubeflow Pipelines (`pipelines/`) and Katib (`katib/`)
-
-These target `kfp.local` (`local.init(runner=local.SubprocessRunner())`),
-which runs real `@dsl.component`/`@dsl.pipeline` code with no Kubernetes
-cluster. Read `pipelines/README.md` before changing anything here --
-it lists exactly what's verified against the live Docker Compose stack
-versus what's an honestly-labeled placeholder (P2/P3's prediction step,
-pending the model cascade that doesn't exist yet).
-
-One real gotcha: **do not add `from __future__ import annotations` to any
-file that defines a `@dsl.component`**. It breaks kfp's type introspection
-in this SDK version (stringified annotations get misread as artifact
-types) -- confirmed the hard way while building these; see the commit
-history if you need the exact traceback. `pipelines/common/*.py` (no KFP
-decorators) is fine either way.
-
-Katib is different from KFP: it's a Kubernetes CRD-based operator with no
-local-execution equivalent. `katib/experiment.yaml` is a real, valid
-manifest but needs an actual cluster to do anything; `katib/objective.py`
-is real and independently testable without one. Don't present the
-Experiment as something you can "run" locally -- it can't be, and saying
-otherwise is exactly the kind of overclaim this file tells you not to make.
 
 ## The Cloudflare deployment (`cloudflare/`)
 
@@ -168,11 +151,9 @@ assuming Workers behave like a normal Node.js server:
 
 ## What not to do
 
-- Don't stand up Training Operator or Notebooks in the Kubeflow deployment. They are
-  explicitly out of scope.
-- Don't implement live, per-message inference as a Kubeflow Pipeline. KFP is for
-  scheduled and triggered batch work (backfills, evaluation, graph maintenance).
-  Live inference goes through the streaming plane and KServe.
+- Don't add heavy orchestration or ML-ops platforms (Kubeflow, Katib, KServe and
+  the like). They were removed from this repo on purpose to keep it simple. Batch
+  or scheduled work is a plain script or a cron job.
 - Don't buffer backpressure in application memory. Consumer lag is the queue. If a
   worker is falling behind the GPU, let lag grow and be visible; don't paper over it
   with an in-process buffer.

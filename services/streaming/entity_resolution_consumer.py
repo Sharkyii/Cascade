@@ -6,7 +6,12 @@ tested, untouched here). This file is the I/O shell: Kafka
 consume/produce plus the Redis alias cache and Neo4j fulltext lookups in
 services/streaming/redis_entity_cache.py and neo4j_entity_lookup.py.
 
-Manual offset commit after the downstream write succeeds (spec section 4.4).
+Bad messages (not valid Avro, missing fields) go to news.deduped.v1.dlq and
+the consumer keeps going; other errors are retried 1s/4s/16s first. See
+dlq.py.
+
+At-least-once delivery: the input offset is committed only after Kafka
+confirms the resolved record was written (see kafka_io.py).
 
 Neo4j being down degrades rather than stops processing (spec section 12),
 but honestly, not via the "materialized security-master state" the spec
@@ -36,7 +41,15 @@ import redis as redis_lib
 from confluent_kafka.serialization import MessageField, SerializationContext
 
 from services.entity_resolution.resolver import ResolutionResult, normalize_name, resolve
-from services.streaming.kafka_io import make_avro_deserializer, make_avro_producer_pair, make_consumer, schema_path
+from services.streaming.dlq import BadMessage, DeadLetterQueue, with_retries_and_dlq
+from services.streaming.kafka_io import (
+    consume_loop,
+    make_avro_deserializer,
+    make_avro_producer_pair,
+    make_consumer,
+    produce_and_confirm,
+    schema_path,
+)
 from services.streaming.neo4j_entity_lookup import driver_from_env, find_mention, make_lookups
 from services.streaming.redis_dedup import client_from_env
 from services.streaming.redis_entity_cache import get_alias_isin, set_alias_isin
@@ -50,25 +63,41 @@ GROUP_ID = "cascade-entity-resolution-consumer"
 UNRESOLVED_KEY = "UNRESOLVED"
 
 
+# Neo4j raises Neo4jError for query problems and DriverError (e.g.
+# ServiceUnavailable, SessionExpired) when the server is down or the
+# connection drops. Both mean "degrade", not "crash".
+NEO4J_ERRORS = (neo4j.exceptions.Neo4jError, neo4j.exceptions.DriverError)
+
+
+def _degrading(fn, fallback, errors, what: str, content_hash: str):
+    """Wrap a lookup so that an outage returns `fallback` instead of
+    raising. The lookups run inside resolve(), so they need their own
+    guard: a try/except around creating them doesn't catch anything."""
+
+    def wrapped(arg):
+        try:
+            return fn(arg)
+        except errors as exc:
+            logger.warning("%s unavailable (%s); degrading for %s", what, exc, content_hash)
+            return fallback
+
+    return wrapped
+
+
 def resolve_one(value: dict, redis_client: redis_lib.Redis, neo4j_driver) -> ResolutionResult:
+    content_hash = value["content_hash"]
     text = f"{value['title']}\n{value['body']}"
 
-    mention = None
-    graph_lookup = lambda _n: None  # noqa: E731
-    fuzzy_lookup = lambda _n: []  # noqa: E731
-    try:
-        mention = find_mention(neo4j_driver, text)
-        graph_lookup, fuzzy_lookup = make_lookups(neo4j_driver)
-    except neo4j.exceptions.Neo4jError as exc:
-        logger.warning("Neo4j unavailable (%s); resolution degraded for %s", exc, value["content_hash"])
-
+    mention = _degrading(lambda t: find_mention(neo4j_driver, t), None, NEO4J_ERRORS, "Neo4j", content_hash)(text)
     if not mention:
         return ResolutionResult(isin=None, confidence=0.0, method="unresolved")
 
-    try:
-        cache_lookup = lambda n: get_alias_isin(redis_client, n)  # noqa: E731
-    except redis_lib.RedisError:
-        cache_lookup = lambda _n: None  # noqa: E731
+    raw_graph_lookup, raw_fuzzy_lookup = make_lookups(neo4j_driver)
+    graph_lookup = _degrading(raw_graph_lookup, None, NEO4J_ERRORS, "Neo4j", content_hash)
+    fuzzy_lookup = _degrading(raw_fuzzy_lookup, [], NEO4J_ERRORS, "Neo4j", content_hash)
+    cache_lookup = _degrading(
+        lambda n: get_alias_isin(redis_client, n), None, redis_lib.RedisError, "Redis", content_hash
+    )
 
     result = resolve(mention, cache_lookup, graph_lookup, fuzzy_lookup)
 
@@ -98,8 +127,7 @@ def process_one(value: dict, redis_client: redis_lib.Redis, neo4j_driver, produc
         "event_ts": value.get("event_ts"),
     }
     out_bytes = serializer(resolved_record, SerializationContext(SINK_TOPIC, MessageField.VALUE))
-    producer.produce(topic=SINK_TOPIC, key=resolved_record["primary_isin"], value=out_bytes)
-    producer.flush(10)
+    produce_and_confirm(producer, SINK_TOPIC, resolved_record["primary_isin"], out_bytes)
 
 
 def run(
@@ -107,36 +135,27 @@ def run(
     schema_registry_url: str = "http://localhost:8081",
     max_messages: int | None = None,
     poll_timeout: float = 2.0,
+    group_id: str = GROUP_ID,
 ) -> int:
-    consumer = make_consumer(GROUP_ID, bootstrap_servers)
+    consumer = make_consumer(group_id, bootstrap_servers)
     consumer.subscribe([SOURCE_TOPIC])
 
     deserializer = make_avro_deserializer(schema_registry_url, schema_path("news_deduped_v1.avsc"))
     producer, serializer = make_avro_producer_pair(
         schema_registry_url, schema_path("news_resolved_v1.avsc"), bootstrap_servers
     )
+    dlq = DeadLetterQueue(producer, SOURCE_TOPIC, group_id)
     redis_client = client_from_env()
     neo4j_driver = driver_from_env()
 
-    processed = 0
-    empty_polls = 0
-    try:
-        while max_messages is None or processed < max_messages:
-            msg = consumer.poll(poll_timeout)
-            if msg is None:
-                empty_polls += 1
-                if max_messages is not None and empty_polls >= 2:
-                    break
-                continue
-            if msg.error():
-                logger.error("consumer error: %s", msg.error())
-                continue
+    def handle(msg) -> None:
+        value = deserializer(msg.value(), SerializationContext(SOURCE_TOPIC, MessageField.VALUE))
+        if value is None:
+            raise BadMessage("empty message value")
+        process_one(value, redis_client, neo4j_driver, producer, serializer)
 
-            empty_polls = 0
-            value = deserializer(msg.value(), SerializationContext(SOURCE_TOPIC, MessageField.VALUE))
-            process_one(value, redis_client, neo4j_driver, producer, serializer)
-            consumer.commit(msg)
-            processed += 1
+    try:
+        processed = consume_loop(consumer, with_retries_and_dlq(handle, dlq), max_messages, poll_timeout)
     finally:
         consumer.close()
         neo4j_driver.close()

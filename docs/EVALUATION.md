@@ -9,7 +9,7 @@ definitions, and, once they exist, scores against baselines.
 
 At least 300 labeled Indian financial news items and filings, versioned as
 JSONL in `golden_set/`, schema-validated, with a labeler and a timestamp on
-every item. A 20% split is locked as a test set that Katib never sees
+every item. A 20% split is locked as a test set that prompt/config search never sees
 during prompt/config search; this is enforced in code, not by convention.
 
 Each item carries:
@@ -38,7 +38,7 @@ current item count.
 | Cost per 1000 articles | GPU time, cache hit contribution, total pipeline cost | Reported, not gating |
 
 A regression beyond a defined threshold on any gating metric means the
-candidate prompt/config is **not promoted**. This fails loudly: P2 reports
+candidate prompt/config is **not promoted**. This fails loudly: the evaluation run reports
 the regression, and the failure is visible in the evaluation run history in
 Postgres (`cascade.evaluation_run`), not just a log line.
 
@@ -55,13 +55,13 @@ measured gap and ask before switching models, not to switch silently.
 
 The promotion gate is only meaningful if it has been observed to fire. Per
 the build order, Phase 8 includes deliberately shipping a bad prompt (one
-expected to regress a gating metric) and confirming P2 blocks its
+expected to regress a gating metric) and confirming the evaluation blocks its
 promotion. That test, and its result, will be recorded here once it has
 run.
 
-## Katib search
+## Prompt/config search (planned)
 
-Search space: prompt template variant, temperature, few-shot count, and
+A plain script, not a tuning platform. Search space: prompt template variant, temperature, few-shot count, and
 tau (the S1-to-S2 skip threshold). Objective is
 `end_to_end_F1 - lambda * normalized_cost`. The Pareto frontier across that
 search, once it has been run, is reported here rather than a single winning

@@ -8,7 +8,7 @@ until it exists.
 ## Target
 
 At least 300 items. A 20% split, chosen at labeling time and marked with
-`is_locked_test_split: true`, is never shown to Katib during prompt/config
+`is_locked_test_split: true`, is never used during prompt/config
 search (spec section 11). This split exists so a promotion decision is
 never made against data the search process has effectively memorized.
 

@@ -86,8 +86,7 @@ def fetch_feed(url: str, timeout: float = 15.0) -> list[FeedItem]:
 
 class NewsRawProducer:
     """Produces real Avro-encoded messages onto news.raw.v1 (or another
-    topic sharing the same schema), through the running Schema Registry --
-    same pattern already proven in pipelines/p1_backfill.py.
+    topic sharing the same schema), through the running Schema Registry.
     """
 
     def __init__(

@@ -1,75 +1,55 @@
 # Architecture
 
 This document describes the data flow through Cascade and, for each store,
-why it was chosen over the obvious alternative. It reflects the state of the
-system at Phase 1 of the build order (local skeleton); sections describing
-components that don't exist yet are marked as such.
+why it was chosen over the obvious alternative. Sections describing components that
+don't exist yet are marked as such.
 
-## Two planes
+## Scope
 
-Cascade has a streaming plane and an orchestration plane, and they are kept
-deliberately separate.
-
-The **streaming plane** is Kafka, Redis, and a set of small workers. It
-handles live news continuously and is built for low latency. Everything
-between a document arriving and an event being published to
-`news.events.v1` happens here.
-
-The **orchestration plane** is Kubeflow Pipelines. It handles work that is
-scheduled or triggered rather than continuous: backfills, evaluation runs
-against the golden set, folding reviewer feedback back into that golden
-set, and weekly graph maintenance. KFP never sits in the live inference
-path. A pipeline that runs per-message would mean per-message scheduling
-overhead and no natural backpressure story; that's what the streaming
-plane and consumer lag are for.
+Cascade is deliberately kept small: Kafka, Redis, Neo4j, Postgres and
+plain Python services. Heavier orchestration and model-serving platforms
+(Kubeflow Pipelines, Katib, KServe) were part of the original spec and
+have been dropped from this repo. Scheduled or batch work, when it's
+needed, will be a plain script or a cron job, not a workflow platform.
 
 ## Data flow
 
+Built and running (everything here can be demoed, see `docs/RUNBOOK.md`):
+
 ```
-BSE / NSE / SEBI / IR RSS
+BSE / SEBI RSS
         |
         v
-  Connector pods  --- Redis: rate-limit tokens, ETag cache (rl:*, fetch:*)
+  Connectors (connectors/bse.py, sebi.py)
         |
         v
-  news.raw.v1  (key: source_id)
+  news.raw.v1  (key: source_id) ---- bad messages ---> news.raw.v1.dlq
         |
         v
-  Dedup processor  --- Redis: SimHash band index, seen-set (dd:*)
+  Dedup consumer  --- Redis: SimHash band index, seen-set (dd:*)
         |
         v
-  news.deduped.v1  (key: cluster_id)
+  news.deduped.v1  (key: cluster_id) ---- bad messages ---> news.deduped.v1.dlq
         |
         v
-  Entity resolver  --- Redis: alias -> ISIN cache (ent:*), miss -> Neo4j
+  Entity resolution consumer  --- Redis: alias -> ISIN cache (ent:*), miss -> Neo4j
         |
         v
-  news.resolved.v1  (key: primary_isin)
+  news.resolved.v1  (key: primary_isin) ---- bad messages ---> news.resolved.v1.dlq
         |
         v
-  Inference worker  --- Redis: content-hash -> result cache (inf:*)
+  Postgres sink  --- INSERT ... ON CONFLICT (content_hash) DO NOTHING
         |
         v
-  KServe InferenceGraph: FinBERT (S1) -> [skip or] LLM verify (S2) -> LLM extract (S3)
+  Postgres cascade.resolved_news
         |
         v
-  news.events.v1  (key: primary_isin, compacted, retained forever)
-        |
-   -----+------+---------------+
-   |          |               |
-   v          v               v
- Neo4j     Postgres      Alert fanout (Redis pub/sub)
- writer     sink
-   |
-   v
- Impact propagation (graph traversal)
-   |
-   v
- news.impacts.v1
-   |
-   +--- confidence >= gate --> auto-publish
-   +--- confidence <  gate --> review queue (Redis Streams) --> golden set
+  Query API (FastAPI): /companies/{isin}/news, /news, /health
 ```
+
+Planned, not built: a sentiment/extraction model step producing
+`news.events.v1` (the long-term source of truth), a Neo4j writer, impact
+propagation to `news.impacts.v1`, and a review queue.
 
 **Real as of now**, verified against live data, not just written: BSE and
 SEBI connectors (`connectors/bse.py`, `connectors/sebi.py`) fetching their
@@ -89,9 +69,12 @@ be verified the way a regulatory filing can. It never joins the flow
 above -- no dedup, no entity resolution, no path to `news.events.v1`. See
 `docs/DATA_SOURCES.md` for why.
 
-**Still not built**: the model cascade, the graph write path from
-`news.events.v1` onward, and impact propagation. `news.resolved.v1` is as
-far as a real message gets today.
+**Also built**: the Postgres sink (`services/streaming/postgres_sink.py`)
+writes `news.resolved.v1` into `cascade.resolved_news`, and the query API
+(`services/api/app.py`) serves it with cursor pagination. Until
+`news.events.v1` exists, `resolved_news` is the read model; it is
+rebuildable by replaying `news.resolved.v1`, but that topic only keeps 7
+days, so a rebuild only recovers the last week.
 
 ## Why each store was chosen
 
@@ -204,9 +187,17 @@ The target is effectively-once via idempotent processing, not
 exactly-once transactions across systems, because Kafka's exactly-once
 guarantees are Kafka-to-Kafka only and don't extend to Neo4j or Postgres.
 
-- Producers: `enable.idempotence=true`, `acks=all`.
-- Consumers: manual offset commit after the downstream write succeeds.
+- Producers: `enable.idempotence=true`, `acks=all`, and every produce
+  waits for the broker's delivery confirmation
+  (`services/streaming/kafka_io.py`).
+- Consumers: synchronous offset commit only after the output is
+  confirmed. If Kafka or Postgres is down, the offset isn't committed and
+  the consumer rewinds and retries the same message until it's back.
   At-least-once delivery, made harmless by idempotent writes.
+- Poison messages (not valid Avro, missing fields) go to `<topic>.dlq`
+  with the original bytes and the error in headers; other errors are
+  retried 1s/4s/16s first (`services/streaming/dlq.py`). The partition is
+  never blocked by one bad message.
 - Every message carries `content_hash`. Neo4j `MERGE`s on it (never
   `CREATE`s), Postgres upserts with `ON CONFLICT (content_hash) DO
   NOTHING`, Redis uses `SETNX`.
@@ -222,39 +213,10 @@ information into what should be a historical view; every schema in
 `schemas/avro/` carries all three fields for this reason, even on topics
 where `event_ts` is usually null until extraction happens.
 
-## Orchestration plane: what's actually built
-
-Unlike the rest of Phase 1, the orchestration plane's five Kubeflow
-Pipelines are further along than the build order's ordering would suggest,
-because they don't depend on the streaming spine to exist first. P1
-(backfill), P4 (graph maintenance), and P5 (graph rebuild) are fully real:
-they run against the live Docker Compose Kafka, Neo4j, and Postgres, not
-mocked. P2 (evaluation) and P3 (feedback) have real plumbing but an
-honestly-labeled placeholder standing in for the model cascade, which
-doesn't exist yet -- see `pipelines/README.md` for exactly what's verified
-and what's a documented gap.
-
-They're implemented with the KFP v2 SDK and run via `kfp.local`
-(`local.init(runner=local.SubprocessRunner())`), which executes real
-`@dsl.component`/`@dsl.pipeline` code with no Kubernetes cluster --
-satisfying this project's own constraint that everything be testable
-locally. Katib didn't get the same treatment: it's a Kubernetes CRD-based
-operator with no local-execution equivalent, so `katib/experiment.yaml` is
-a real, valid manifest but genuinely needs a cluster to run; `katib/objective.py`,
-the trial objective function itself, is real and independently testable
-without one. See `katib/README.md`.
-
 ## What's not built yet
 
-The model cascade and KServe deployment, a real Neo4j writer/Postgres sink
-consuming `news.resolved.v1` into `news.events.v1` (there's nothing to
-write until a model scores something), impact propagation, the promotion
-gate, the review UI, and a running Katib search (the objective function is
-real; the search itself needs a cluster). Each has its own phase in the
-build order and its own verification step before the next phase starts.
-
-Connectors and the dedup/entity resolution Kafka consumers, previously
-listed here as not built, are real now -- see "Real as of now" above and
-`docs/RUNBOOK.md`. NSE stays unbuilt on purpose (no legitimate public API
-exists; see `docs/DATA_SOURCES.md`), and the IR RSS connector is generic
-but idle until a specific company's feed URL is chosen.
+A model step producing `news.events.v1`, a Neo4j writer, impact
+propagation, and a review queue. NSE stays unbuilt on purpose (no
+legitimate public API exists; see `docs/DATA_SOURCES.md`), and the IR RSS
+connector is generic but idle until a specific company's feed URL is
+chosen.
