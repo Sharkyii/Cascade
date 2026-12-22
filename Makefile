@@ -1,4 +1,4 @@
-.PHONY: up down reset topics neo4j-init seed-security-master test
+.PHONY: up down reset topics neo4j-init seed-security-master test postgres-init api
 
 up:
 	docker compose up -d
@@ -21,3 +21,9 @@ seed-security-master:
 
 test:
 	cd services && pytest -v
+
+postgres-init:
+	docker exec -i cascade-postgres psql -U cascade -d cascade < postgres/init/003_resolved_news.sql
+
+api:
+	uvicorn services.api.app:app --port 8000
