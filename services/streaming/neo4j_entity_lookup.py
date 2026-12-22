@@ -19,6 +19,10 @@ def driver_from_env() -> Driver:
             os.environ.get("NEO4J_USER", "neo4j"),
             os.environ.get("NEO4J_PASSWORD", "cascade_local_dev"),
         ),
+        # Fail fast when Neo4j is down so each message degrades in seconds
+        # rather than waiting on the 30s/60s driver defaults.
+        connection_timeout=5.0,
+        connection_acquisition_timeout=10.0,
     )
 
 

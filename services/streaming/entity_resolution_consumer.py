@@ -63,25 +63,41 @@ GROUP_ID = "cascade-entity-resolution-consumer"
 UNRESOLVED_KEY = "UNRESOLVED"
 
 
+# Neo4j raises Neo4jError for query problems and DriverError (e.g.
+# ServiceUnavailable, SessionExpired) when the server is down or the
+# connection drops. Both mean "degrade", not "crash".
+NEO4J_ERRORS = (neo4j.exceptions.Neo4jError, neo4j.exceptions.DriverError)
+
+
+def _degrading(fn, fallback, errors, what: str, content_hash: str):
+    """Wrap a lookup so that an outage returns `fallback` instead of
+    raising. The lookups run inside resolve(), so they need their own
+    guard: a try/except around creating them doesn't catch anything."""
+
+    def wrapped(arg):
+        try:
+            return fn(arg)
+        except errors as exc:
+            logger.warning("%s unavailable (%s); degrading for %s", what, exc, content_hash)
+            return fallback
+
+    return wrapped
+
+
 def resolve_one(value: dict, redis_client: redis_lib.Redis, neo4j_driver) -> ResolutionResult:
+    content_hash = value["content_hash"]
     text = f"{value['title']}\n{value['body']}"
 
-    mention = None
-    graph_lookup = lambda _n: None  # noqa: E731
-    fuzzy_lookup = lambda _n: []  # noqa: E731
-    try:
-        mention = find_mention(neo4j_driver, text)
-        graph_lookup, fuzzy_lookup = make_lookups(neo4j_driver)
-    except neo4j.exceptions.Neo4jError as exc:
-        logger.warning("Neo4j unavailable (%s); resolution degraded for %s", exc, value["content_hash"])
-
+    mention = _degrading(lambda t: find_mention(neo4j_driver, t), None, NEO4J_ERRORS, "Neo4j", content_hash)(text)
     if not mention:
         return ResolutionResult(isin=None, confidence=0.0, method="unresolved")
 
-    try:
-        cache_lookup = lambda n: get_alias_isin(redis_client, n)  # noqa: E731
-    except redis_lib.RedisError:
-        cache_lookup = lambda _n: None  # noqa: E731
+    raw_graph_lookup, raw_fuzzy_lookup = make_lookups(neo4j_driver)
+    graph_lookup = _degrading(raw_graph_lookup, None, NEO4J_ERRORS, "Neo4j", content_hash)
+    fuzzy_lookup = _degrading(raw_fuzzy_lookup, [], NEO4J_ERRORS, "Neo4j", content_hash)
+    cache_lookup = _degrading(
+        lambda n: get_alias_isin(redis_client, n), None, redis_lib.RedisError, "Redis", content_hash
+    )
 
     result = resolve(mention, cache_lookup, graph_lookup, fuzzy_lookup)
 
