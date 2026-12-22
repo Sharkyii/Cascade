@@ -5,8 +5,10 @@ unit tested, untouched here). This file is the I/O shell: Kafka
 consume/produce plus Redis-backed band/seen-set checks via
 services/streaming/redis_dedup.py.
 
-Manual offset commit after the downstream write succeeds (spec section
-4.4): at-least-once delivery, made harmless by dd:seen:* idempotency.
+At-least-once delivery: the input offset is committed only after Kafka
+confirms the deduped record was written (see kafka_io.py). A redelivered
+message gets the same dedup decision it got the first time, because the
+decision is stored in dd:seen:{content_hash} (see redis_dedup.py).
 
 Redis being down degrades rather than stops processing (spec section 12):
 if a Redis call raises, this logs loudly and falls back to "not a
@@ -29,7 +31,14 @@ import redis as redis_lib
 from confluent_kafka.serialization import MessageField, SerializationContext
 
 from services.dedup.simhash import simhash, to_signed_64
-from services.streaming.kafka_io import make_avro_deserializer, make_avro_producer_pair, make_consumer, schema_path
+from services.streaming.kafka_io import (
+    consume_loop,
+    make_avro_deserializer,
+    make_avro_producer_pair,
+    make_consumer,
+    produce_and_confirm,
+    schema_path,
+)
 from services.streaming.redis_dedup import check_and_record, client_from_env
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -69,8 +78,7 @@ def process_one(value: dict, redis_client: redis_lib.Redis, producer, serializer
         "event_ts": value.get("event_ts"),
     }
     out_bytes = serializer(deduped_record, SerializationContext(SINK_TOPIC, MessageField.VALUE))
-    producer.produce(topic=SINK_TOPIC, key=deduped_record["cluster_id"], value=out_bytes)
-    producer.flush(10)
+    produce_and_confirm(producer, SINK_TOPIC, deduped_record["cluster_id"], out_bytes)
     return True
 
 
@@ -79,8 +87,9 @@ def run(
     schema_registry_url: str = "http://localhost:8081",
     max_messages: int | None = None,
     poll_timeout: float = 2.0,
+    group_id: str = GROUP_ID,
 ) -> int:
-    consumer = make_consumer(GROUP_ID, bootstrap_servers)
+    consumer = make_consumer(group_id, bootstrap_servers)
     consumer.subscribe([SOURCE_TOPIC])
 
     deserializer = make_avro_deserializer(schema_registry_url, schema_path("news_raw_v1.avsc"))
@@ -88,28 +97,16 @@ def run(
         schema_registry_url, schema_path("news_deduped_v1.avsc"), bootstrap_servers
     )
     redis_client = client_from_env()
-
-    processed = 0
     produced = 0
-    empty_polls = 0
-    try:
-        while max_messages is None or processed < max_messages:
-            msg = consumer.poll(poll_timeout)
-            if msg is None:
-                empty_polls += 1
-                if max_messages is not None and empty_polls >= 2:
-                    break
-                continue
-            if msg.error():
-                logger.error("consumer error: %s", msg.error())
-                continue
 
-            empty_polls = 0
-            value = deserializer(msg.value(), SerializationContext(SOURCE_TOPIC, MessageField.VALUE))
-            if process_one(value, redis_client, producer, serializer):
-                produced += 1
-            consumer.commit(msg)
-            processed += 1
+    def handle(msg) -> None:
+        nonlocal produced
+        value = deserializer(msg.value(), SerializationContext(SOURCE_TOPIC, MessageField.VALUE))
+        if process_one(value, redis_client, producer, serializer):
+            produced += 1
+
+    try:
+        processed = consume_loop(consumer, handle, max_messages, poll_timeout)
     finally:
         consumer.close()
 

@@ -6,7 +6,8 @@ tested, untouched here). This file is the I/O shell: Kafka
 consume/produce plus the Redis alias cache and Neo4j fulltext lookups in
 services/streaming/redis_entity_cache.py and neo4j_entity_lookup.py.
 
-Manual offset commit after the downstream write succeeds (spec section 4.4).
+At-least-once delivery: the input offset is committed only after Kafka
+confirms the resolved record was written (see kafka_io.py).
 
 Neo4j being down degrades rather than stops processing (spec section 12),
 but honestly, not via the "materialized security-master state" the spec
@@ -36,7 +37,14 @@ import redis as redis_lib
 from confluent_kafka.serialization import MessageField, SerializationContext
 
 from services.entity_resolution.resolver import ResolutionResult, normalize_name, resolve
-from services.streaming.kafka_io import make_avro_deserializer, make_avro_producer_pair, make_consumer, schema_path
+from services.streaming.kafka_io import (
+    consume_loop,
+    make_avro_deserializer,
+    make_avro_producer_pair,
+    make_consumer,
+    produce_and_confirm,
+    schema_path,
+)
 from services.streaming.neo4j_entity_lookup import driver_from_env, find_mention, make_lookups
 from services.streaming.redis_dedup import client_from_env
 from services.streaming.redis_entity_cache import get_alias_isin, set_alias_isin
@@ -98,8 +106,7 @@ def process_one(value: dict, redis_client: redis_lib.Redis, neo4j_driver, produc
         "event_ts": value.get("event_ts"),
     }
     out_bytes = serializer(resolved_record, SerializationContext(SINK_TOPIC, MessageField.VALUE))
-    producer.produce(topic=SINK_TOPIC, key=resolved_record["primary_isin"], value=out_bytes)
-    producer.flush(10)
+    produce_and_confirm(producer, SINK_TOPIC, resolved_record["primary_isin"], out_bytes)
 
 
 def run(
@@ -107,8 +114,9 @@ def run(
     schema_registry_url: str = "http://localhost:8081",
     max_messages: int | None = None,
     poll_timeout: float = 2.0,
+    group_id: str = GROUP_ID,
 ) -> int:
-    consumer = make_consumer(GROUP_ID, bootstrap_servers)
+    consumer = make_consumer(group_id, bootstrap_servers)
     consumer.subscribe([SOURCE_TOPIC])
 
     deserializer = make_avro_deserializer(schema_registry_url, schema_path("news_deduped_v1.avsc"))
@@ -118,25 +126,12 @@ def run(
     redis_client = client_from_env()
     neo4j_driver = driver_from_env()
 
-    processed = 0
-    empty_polls = 0
-    try:
-        while max_messages is None or processed < max_messages:
-            msg = consumer.poll(poll_timeout)
-            if msg is None:
-                empty_polls += 1
-                if max_messages is not None and empty_polls >= 2:
-                    break
-                continue
-            if msg.error():
-                logger.error("consumer error: %s", msg.error())
-                continue
+    def handle(msg) -> None:
+        value = deserializer(msg.value(), SerializationContext(SOURCE_TOPIC, MessageField.VALUE))
+        process_one(value, redis_client, neo4j_driver, producer, serializer)
 
-            empty_polls = 0
-            value = deserializer(msg.value(), SerializationContext(SOURCE_TOPIC, MessageField.VALUE))
-            process_one(value, redis_client, neo4j_driver, producer, serializer)
-            consumer.commit(msg)
-            processed += 1
+    try:
+        processed = consume_loop(consumer, handle, max_messages, poll_timeout)
     finally:
         consumer.close()
         neo4j_driver.close()

@@ -5,3 +5,4 @@ psycopg[binary]==3.2.1
 confluent-kafka[avro]==2.5.0
 praw==7.7.1
 requests==2.32.3
+fakeredis==2.42.0
